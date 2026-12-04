@@ -11,6 +11,8 @@ It runs on your own computer, shows the market data your NinjaTrader connection 
 
 Everything stays on your computer. Nothing is sent to any server of ours, because there is none.
 
+> **Independent project.** trade4free is not affiliated with, endorsed by or supported by NinjaTrader, Tradovate, CME Group, any prop firm or any charting vendor. All product names belong to their owners. It is free software with no warranty: you use it, and trade with it, at your own risk.
+
 ---
 
 ## What you need
@@ -130,6 +132,7 @@ Your settings and journal are kept, because they live in the browser, not in the
 - **Your data licence:** the market data comes from your own NinjaTrader connection and is for your own use. Do not use this to pass data on to other people.
 - **Prop firm rules:** orders are normal manual orders placed through NinjaTrader. Check that your firm allows third-party add-ons.
 - **No advice, no warranty:** this is a tool, not financial advice. Trading futures can lose money. The software is provided as is; test on the simulator before you rely on it.
+- **Licence:** MIT, see [LICENSE](LICENSE). Free to use, change and share.
 - **Contracts roll by themselves:** a chart saved as `NQ` always loads the current front-month contract. Type a month (`NQ 03-27`) to pin one contract.
 
 ---
