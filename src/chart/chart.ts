@@ -298,6 +298,20 @@ export class Chart {
   scale(id: string): Scale { return this.scales[id] || (this.scales[id] = { auto: id !== 'main' || this.s.autoScale, lo: 0, hi: 0 }); }
   /** Fits a scale to the visible bars: continuously when allowed, otherwise just this once. */
   fitScale(id = 'main', draw = true) { const sc = this.scale(id); if (id !== 'main' || this.s.autoScale) sc.auto = true; else { sc.auto = false; sc.lo = sc.hi = 0; } if (draw) this.render(); }
+  /** With continuous auto-fit off, widens the price scale just enough to show these prices (ignores ones far away). */
+  reveal(prices: number[]) {
+    const m = this.panes[0]; if (!m || this.s.autoScale || !this.bars.length) return;
+    const sc = this.scale('main'); if (sc.auto || !(sc.hi > sc.lo)) return;
+    const log = this.s.scaleMode === 'log', r = sc.hi - sc.lo; let lo = sc.lo, hi = sc.hi;
+    for (const price of prices) {
+      if (!(price > 0)) continue;
+      const v = log ? Math.log(price) : price;
+      if (v > sc.hi + 3 * r || v < sc.lo - 3 * r) continue;
+      if (v > hi - r * 0.04) hi = v + r * 0.08;
+      if (v < lo + r * 0.04) lo = v - r * 0.08;
+    }
+    if (lo !== sc.lo || hi !== sc.hi) { sc.lo = lo; sc.hi = hi; this.render(); }
+  }
   setAuto(on: boolean) { if (on) this.fitScale('main'); else { this.scale('main').auto = false; this.render(); } }
 
   // ------------------------------------------------------------------ rendering

@@ -24,6 +24,7 @@ export class TradeUI {
   private tabs = h('div', { class: 'tr-tabs' });
   private names = '';
   private busy = false;
+  private revealSig = '';
 
   constructor(private app: App) {
     for (const b of [this.paper, app.feeds.ninja] as Broker[]) {
@@ -42,13 +43,18 @@ export class TradeUI {
   private last(): number { const b = this.app.cell?.chart.all; return b && b.length ? b[b.length - 1].c : NaN; }
   private fmt(v: number, tick: number) { return fmtNum(v, decimalsFor(tick)); }
 
-  toggle() { this.cfg.open = !this.cfg.open; this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); }
+  toggle() { this.cfg.open = !this.cfg.open; this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
+  /** Makes sure the order preview, positions and orders are inside the visible price range (the scale no longer re-fits by itself). */
+  reveal() {
+    if (!this.cfg.open) return;
+    for (const c of this.app.cells) { const lines = this.lines(c.info?.symbol, c === this.app.cell); if (lines.length) c.chart.reveal(lines.map((l) => l.price)); }
+  }
 
   /** Rebuilds the whole panel (ticket included). */
   build() {
     this.el.classList.toggle('hidden', !this.cfg.open);
     if (!this.cfg.open) return;
-    const cfg = this.cfg, b = this.broker, acct = this.account, save = () => { this.app.save(); this.app.renderAll(); };
+    const cfg = this.cfg, b = this.broker, acct = this.account, save = () => { this.app.save(); this.app.renderAll(); this.reveal(); };
     this.names = b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol;
     this.el.style.height = '';
     if (!b.ready || !b.accounts.length) {
@@ -75,7 +81,7 @@ export class TradeUI {
           b.accounts.map((a) => h('option', { value: a.name, selected: a === acct }, a.name + (paper ? ' (simulated)' : a.connected ? '' : ' (offline)')))),
         h('b', { class: 'tr-sym' }, this.symbol || '—'),
         h('label', null, 'Qty', num(cfg.qty, 'Contracts', 1, (n) => (cfg.qty = n))),
-        h('select', { class: 'inp mini', title: 'Order type', onchange: (e: any) => { cfg.type = e.target.value; save(); if (cfg.type !== 'market') { this.price = this.last(); priceInp.value = String(this.price); } priceInp.classList.toggle('hidden', cfg.type === 'market'); this.app.renderAll(); } },
+        h('select', { class: 'inp mini', title: 'Order type', onchange: (e: any) => { cfg.type = e.target.value; save(); if (cfg.type !== 'market') { this.price = this.last(); priceInp.value = String(this.price); } priceInp.classList.toggle('hidden', cfg.type === 'market'); this.app.renderAll(); this.reveal(); } },
           (['market', 'limit', 'stop'] as const).map((t) => h('option', { value: t, selected: cfg.type === t }, t[0].toUpperCase() + t.slice(1)))),
         priceInp,
         h('label', { title: 'Stop loss distance in ticks (0 = none)' }, 'SL', num(cfg.sl, 'Stop loss in ticks, 0 = none', 0, (n) => (cfg.sl = n))),
@@ -121,6 +127,8 @@ export class TradeUI {
     this.body.className = 'tr-body ' + tab;
     this.body.replaceChildren(...rows);
     this.app.renderAll();
+    const sig = a.positions.map((p) => p.symbol + p.qty).join() + '|' + a.orders.map((o) => o.id).join();
+    if (sig !== this.revealSig) { this.revealSig = sig; this.reveal(); }
   }
 
   async submit(side: 'buy' | 'sell', over?: { type: 'limit' | 'stop'; price: number }) {
@@ -165,7 +173,7 @@ export class TradeUI {
       ticks = Math.max(1, ticks);
       if (key === 'd:sl') cfg.sl = ticks; else cfg.tp = ticks;
     }
-    this.app.save(); this.build();
+    this.app.save(); this.build(); this.reveal();
   }
   /** Sets the stop loss or take profit of the ticket at a chart price. */
   setDraft(kind: 'sl' | 'tp', price: number) {
