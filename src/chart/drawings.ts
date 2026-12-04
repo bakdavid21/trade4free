@@ -439,11 +439,19 @@ function measureTool(id: string, name: string, mode: 'price' | 'date' | 'both', 
     hit: (d, p, x, y, v) => p.length > 1 && (mode === 'date' ? x >= Math.min(p[0].x, p[1].x) - TOL && x <= Math.max(p[0].x, p[1].x) + TOL && Math.abs(y - p[0].y) < 40 : inBox(x, y, p[0], p[1], TOL)),
   };
 }
+/** Contracts of a long/short position drawing: fixed, or sized so that the stop costs the chosen risk. */
+export function positionQty(s: Record<string, any>, stopDist: number, pointValue: number): number {
+  const per = stopDist * pointValue;
+  if (!s.autoQty || !(per > 0)) return Math.max(1, Math.round(s.qty || 1));
+  const risk = s.riskUnit === '%' ? ((s.account || 0) * (s.risk || 0)) / 100 : s.risk || 0;
+  return Math.max(1, Math.floor(risk / per));
+}
 function positionTool(id: string, name: string, long: boolean): ToolDef {
   return {
     id, name, group: 'measure', points: 1,
-    style: { profit: 'rgba(46,189,133,0.22)', loss: 'rgba(246,70,93,0.22)', color: '#8a93a6', qty: 1, textColor: '#ffffff', fontSize: 11 },
-    fields: [{ key: 'profit', label: 'Target zone', type: 'color' }, { key: 'loss', label: 'Stop zone', type: 'color' }, { key: 'qty', label: 'Contracts', type: 'number', min: 1, max: 10000 }, { key: 'color', label: 'Entry line', type: 'color' }, { key: 'textColor', label: 'Text colour', type: 'color' }],
+    style: { profit: 'rgba(46,189,133,0.22)', loss: 'rgba(246,70,93,0.22)', color: '#8a93a6', qty: 1, textColor: '#ffffff', fontSize: 11, account: 25000, risk: 200, riskUnit: 'USD', autoQty: false, showTicks: true, showPct: true, showMoney: true, showAcct: false },
+    fields: [{ key: 'profit', label: 'Target zone', type: 'color' }, { key: 'loss', label: 'Stop zone', type: 'color' }, { key: 'color', label: 'Entry line', type: 'color' }, { key: 'textColor', label: 'Text colour', type: 'color' }, { key: 'fontSize', label: 'Text size', type: 'number', min: 8, max: 24 },
+      { key: '_l', label: 'Labels show', type: 'section' }, { key: 'showTicks', label: 'Ticks', type: 'bool' }, { key: 'showPct', label: 'Percent move', type: 'bool' }, { key: 'showMoney', label: 'Amount in dollars', type: 'bool' }, { key: 'showAcct', label: 'Amount as % of the account', type: 'bool' }],
     init(d, v) {
       const e = d.points[0], y = v.y(e.p), k = long ? 1 : -1, tk = v.info.tickSize || 0, r = (p: number) => (tk ? +(Math.round(p / tk) * tk).toFixed(8) : p);
       d.points = [e, { t: e.t, p: r(v.pOf(y + k * v.H * 0.1)) }, { t: e.t, p: r(v.pOf(y - k * v.H * 0.2)) }, { t: v.tOf(v.x(e.t) + Math.min(260, v.W * 0.25)), p: e.p }];
@@ -455,12 +463,13 @@ function positionTool(id: string, name: string, long: boolean): ToolDef {
       ctx.fillStyle = s.loss; ctx.fillRect(x0, Math.min(yE, yS), w, Math.abs(yS - yE));
       pen(ctx, { color: s.color, width: 1 }); seg(ctx, { x: x0, y: yE }, { x: x1, y: yE });
       const E = P[0].p, risk = Math.abs(E - P[1].p), rew = Math.abs(P[2].p - E), tick = v.info.tickSize || 0, pv = v.info.pointValue || 0;
-      const line = (label: string, price: number, dist: number) => `${label} ${v.fmtP(price)}  ${v.fmtP(dist)} (${((dist / E) * 100).toFixed(2)}%)` + (tick ? `  ${Math.round(dist / tick)} ticks` : '') + (pv ? `  $${fmtCompact(dist * pv * (s.qty || 1))}` : '');
+      const qty = positionQty(s, risk, pv);
+      const line = (label: string, price: number, dist: number) => { const usd = dist * pv * qty; return `${label} ${v.fmtP(price)}  ${v.fmtP(dist)}` + (s.showPct !== false ? ` (${((dist / E) * 100).toFixed(2)}%)` : '') + (tick && s.showTicks !== false ? `  ${Math.round(dist / tick)} ticks` : '') + (pv && s.showMoney !== false ? `  $${fmtCompact(usd)}` : '') + (pv && s.showAcct && s.account > 0 ? `  ${((usd / s.account) * 100).toFixed(2)}% acct` : ''); };
       const solid = (c: string) => withAlpha(c, 4);
       const tUp = yT < yE;
       textBox(v, [line('Target', P[2].p, rew)], x0 + w / 2, yT + (tUp ? -4 : 4), { bg: solid(s.profit), color: s.textColor, size: s.fontSize, align: 'center', valign: tUp ? 'bottom' : 'top', pad: 5 });
       textBox(v, [line('Stop', P[1].p, risk)], x0 + w / 2, yS + (tUp ? 4 : -4), { bg: solid(s.loss), color: s.textColor, size: s.fontSize, align: 'center', valign: tUp ? 'top' : 'bottom', pad: 5 });
-      textBox(v, [`${long ? 'Long' : 'Short'} ${v.fmtP(E)}   R/R ${risk ? (rew / risk).toFixed(2) : '—'}`], x0 + w / 2, yE, { bg: '#2a303c', color: '#e6e9ef', size: s.fontSize, align: 'center', valign: 'middle', pad: 5 });
+      textBox(v, [`${long ? 'Long' : 'Short'} ${qty} @ ${v.fmtP(E)}   R/R ${risk ? (rew / risk).toFixed(2) : '—'}`], x0 + w / 2, yE, { bg: '#2a303c', color: '#e6e9ef', size: s.fontSize, align: 'center', valign: 'middle', pad: 5 });
       d._bb = [x0, Math.min(yT, yS), w, Math.abs(yT - yS)];
     },
     hit: (d, p, x, y) => !!d._bb && x >= d._bb[0] - TOL && x <= d._bb[0] + d._bb[2] + TOL && y >= d._bb[1] - TOL && y <= d._bb[1] + d._bb[3] + TOL,

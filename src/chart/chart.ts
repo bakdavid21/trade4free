@@ -32,6 +32,8 @@ export interface ChartSettings {
   watermarkText: string; watermarkSize: number; watermarkDesc: boolean;
   ethShade: boolean; ethColor: string;
   legendSize: number; buyColor: string; sellColor: string;
+  /** true: the price scale keeps re-fitting to the visible bars. false: it is fitted once and then stays where you put it. */
+  autoScale: boolean;
 }
 export const DARK: ChartSettings = {
   chartType: 'candles',
@@ -58,6 +60,7 @@ export const DARK: ChartSettings = {
   watermarkText: '', watermarkSize: 100, watermarkDesc: true,
   ethShade: false, ethColor: 'rgba(76,157,255,0.07)',
   legendSize: 12, buyColor: '#1f9d6f', sellColor: '#d6455a',
+  autoScale: false,
 };
 /** Colour themes: each changes colours only, never behaviour. */
 export const THEMES: [string, Partial<ChartSettings>][] = [
@@ -288,11 +291,14 @@ export class Chart {
     const n = this.bars.length; if (!n) return;
     const tTo = this.bars[n - 1].t, tFrom = ms ? Math.max(this.bars[0].t, tTo - ms) : this.bars[0].t;
     const a = this.iOfT(tFrom), b = n - 1 + 3;
-    this.bs = clamp(this.W / Math.max(5, b - a), 0.4, 240); this.ro = 3; this.scale('main').auto = true;
+    this.bs = clamp(this.W / Math.max(5, b - a), 0.4, 240); this.ro = 3; this.fitScale('main', false);
     this.clampView(); this.viewChanged();
   }
-  scale(id: string): Scale { return this.scales[id] || (this.scales[id] = { auto: true, lo: 0, hi: 1 }); }
-  setAuto(on: boolean) { this.scale('main').auto = on; this.render(); }
+  /** Indicator panes always follow their data; the price pane only does when continuous auto-fit is switched on. A new scale (hi = lo) is fitted once on the next draw. */
+  scale(id: string): Scale { return this.scales[id] || (this.scales[id] = { auto: id !== 'main' || this.s.autoScale, lo: 0, hi: 0 }); }
+  /** Fits a scale to the visible bars: continuously when allowed, otherwise just this once. */
+  fitScale(id = 'main', draw = true) { const sc = this.scale(id); if (id !== 'main' || this.s.autoScale) sc.auto = true; else { sc.auto = false; sc.lo = sc.hi = 0; } if (draw) this.render(); }
+  setAuto(on: boolean) { if (on) this.fitScale('main'); else { this.scale('main').auto = false; this.render(); } }
 
   // ------------------------------------------------------------------ rendering
   resize() {
@@ -1005,7 +1011,7 @@ export class Chart {
     if (this.draft && toolDef(this.draft.type)!.points === 0) { this.draft.points.pop(); this.finishDraft(); return; }
     if (y >= H) { this.bs = 8; this.clampView(); this.viewChanged(); return; }
     const pane = this.paneAt(y); if (!pane) return;
-    if (x >= this.W) { this.scale(pane.id).auto = true; this.render(); this.cb.onChange?.('view'); return; }
+    if (x >= this.W) { this.fitScale(pane.id); this.cb.onChange?.('view'); return; }
     const d = this.hitDrawing(x, y);
     if (d) { this.select(d); this.cb.onDrawingSettings?.(d); }
   }

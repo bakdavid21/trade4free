@@ -2,7 +2,7 @@ import { Alert, SymbolInfo, Timeframe, parseTf, tfFromKey, tfKey, tfLabel, tfLon
 import { FeedManager, FeedMode, Subscription, BRIDGE_URL } from './data/feeds';
 import { Chart, ChartSettings, CHART_TYPES, DARK, LIGHT, THEMES, FONTS } from './chart/chart';
 import { INDICATORS, IndicatorInstance, SOURCES, indicatorDef, indicatorTitle, newIndicator, repairIndicator } from './chart/indicators';
-import { Drawing, TOOL_GROUPS, toolDef } from './chart/drawings';
+import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
 import { TIMEZONES, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
 import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem } from './ui/dom';
 import { icon } from './ui/icons';
@@ -408,7 +408,8 @@ export class App {
       h('div', { class: 'grow' }), tz, h('div', { class: 'sep' }),
       tog('%', s.scaleMode === 'percent', 'Percent scale', () => this.applySettings({ scaleMode: s.scaleMode === 'percent' ? 'linear' : 'percent' })),
       tog('log', s.scaleMode === 'log', 'Logarithmic scale (Alt+L)', () => { c.chart.scales = {}; this.applySettings({ scaleMode: s.scaleMode === 'log' ? 'linear' : 'log' }); }),
-      tog('auto', sc.auto, 'Auto-fit price scale', () => { c.chart.setAuto(!sc.auto); this.refreshBottom(); }),
+      s.autoScale ? tog('auto', sc.auto, 'Keep fitting the price scale to the visible bars', () => { c.chart.setAuto(!sc.auto); this.refreshBottom(); })
+        : tog('fit', false, 'Fit the price scale to the visible bars once (continuous auto-fit is off in the chart settings)', () => c.chart.fitScale('main')),
     );
     this.tick();
   }
@@ -640,8 +641,66 @@ export class App {
     ], { keep: true }) }, 'Templates ▾');
     let ok = false;
     this.pushUndo(cell);
-    const win = dialog(def.name, h('div', null, form(def.fields as FormField[], d.style, ch), coords.children.length ? h('div', { class: 'f-section' }, 'Coordinates') : null, coords, h('div', { class: 'tpl-row' }, tplBtn)),
+    const isPos = d.type === 'long' || d.type === 'short';
+    let content: HTMLElement;
+    if (isPos) {
+      const tabsEl = h('div', { class: 'cs-tabs' }), bodyEl = h('div');
+      let tab = 'Inputs';
+      const drawTab = () => { tabsEl.replaceChildren(...['Inputs', 'Style'].map((n) => h('button', { class: 'tr-tab' + (n === tab ? ' on' : ''), onclick: () => { tab = n; drawTab(); } }, n))); bodyEl.replaceChildren(tab === 'Inputs' ? this.positionInputs(cell, d, ch) : form(def.fields as FormField[], d.style, ch)); };
+      drawTab();
+      content = h('div', null, tabsEl, bodyEl, h('div', { class: 'tpl-row' }, tplBtn));
+    } else content = h('div', null, form(def.fields as FormField[], d.style, ch), coords.children.length ? h('div', { class: 'f-section' }, 'Coordinates') : null, coords, h('div', { class: 'tpl-row' }, tplBtn));
+    const win = dialog(def.name, content,
       [{ label: 'Cancel' }, { label: 'OK', primary: true, onClick: () => { ok = true; } }], { width: 420, onClose: () => { if (!ok) { d.style = backup.style; d.points = backup.points; } this.saveDrawings(); this.renderAll(); if (cell.chart.selected === d) this.onSelect(cell, d); } });
+  }
+
+  /** Inputs of a long / short position drawing: account, risk, size, entry, target and stop (ticks and price stay in step). */
+  private positionInputs(cell: Cell, d: Drawing, ch: () => void): HTMLElement {
+    const P = d.points, st = d.style, tick = cell.info?.tickSize || 0.01, pv = cell.info?.pointValue || 1, dec = cell.chart.dec, k = d.type === 'long' ? 1 : -1;
+    for (const [key, val] of Object.entries({ account: 25000, risk: 200, riskUnit: 'USD', autoQty: false, qty: 1 })) if (st[key] == null) st[key] = val;
+    const r = (p: number) => +(Math.round(p / tick) * tick).toFixed(dec + 2);
+    const ticksOf = (i: number) => Math.round(Math.abs(P[i].p - P[0].p) / tick);
+    const num = (value: number, step: number | string, on: (n: number) => void, min?: number): HTMLInputElement => { const el: HTMLInputElement = h('input', { class: 'inp num', type: 'number', step, min, value, oninput: () => { const n = parseFloat(el.value); if (!isNaN(n)) { on(n); sync(el); } } }); return el; };
+    const usd = (v: number) => '$' + v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+    const account = num(st.account, 100, (n) => (st.account = Math.max(0, n)), 0);
+    const risk = num(st.risk, 'any', (n) => (st.risk = Math.max(0, n)), 0);
+    const unit = h('select', { class: 'inp', style: { width: '74px' }, onchange: () => { st.riskUnit = unit.value; sync(); } }, ['USD', '%'].map((u) => h('option', { value: u, selected: st.riskUnit === u }, u)));
+    const qty = num(st.qty, 1, (n) => (st.qty = Math.max(1, Math.round(n))), 1);
+    const auto = h('input', { type: 'checkbox', checked: !!st.autoQty, onchange: () => { st.autoQty = auto.checked; sync(); } });
+    const entry = num(r(P[0].p), tick, (n) => { const t = ticksOf(2), s = ticksOf(1); P[0].p = n; P[3].p = n; P[2].p = r(n + k * t * tick); P[1].p = r(n - k * s * tick); });
+    const tpT = num(ticksOf(2), 1, (n) => (P[2].p = r(P[0].p + k * Math.max(1, Math.round(n)) * tick)), 1);
+    const tpP = num(r(P[2].p), tick, (n) => (P[2].p = n));
+    const slT = num(ticksOf(1), 1, (n) => (P[1].p = r(P[0].p - k * Math.max(1, Math.round(n)) * tick)), 1);
+    const slP = num(r(P[1].p), tick, (n) => (P[1].p = n));
+    const summary = h('div', { class: 'pos-sum' });
+    const sync = (skip?: HTMLElement) => {
+      const set = (el: HTMLInputElement, v: number) => { if (el !== skip) el.value = String(v); };
+      set(tpT, ticksOf(2)); set(tpP, r(P[2].p)); set(slT, ticksOf(1)); set(slP, r(P[1].p)); set(entry, r(P[0].p));
+      const stopDist = Math.abs(P[1].p - P[0].p), q = positionQty(st, stopDist, pv), riskUsd = stopDist * pv * q, rewUsd = Math.abs(P[2].p - P[0].p) * pv * q;
+      qty.disabled = !!st.autoQty; if (st.autoQty) qty.value = String(q);
+      const pct = (v: number) => (st.account > 0 ? ` (${((v / st.account) * 100).toFixed(2)}% of account)` : '');
+      const wrong = (P[2].p - P[0].p) * k <= 0 || (P[0].p - P[1].p) * k <= 0;
+      const budget = st.riskUnit === '%' ? (st.account * st.risk) / 100 : st.risk, over = st.autoQty && stopDist * pv > budget;
+      const lines: (HTMLElement | null)[] = [
+        h('div', null, 'Contracts ', h('b', null, String(q)), st.autoQty ? ' (from your risk)' : ''),
+        h('div', null, 'If stopped ', h('b', { class: 'down' }, '\u2212' + usd(riskUsd)), pct(riskUsd)),
+        h('div', null, 'If target hit ', h('b', { class: 'up' }, '+' + usd(rewUsd)), pct(rewUsd)),
+        h('div', null, 'Reward / risk ', h('b', null, stopDist ? (Math.abs(P[2].p - P[0].p) / stopDist).toFixed(2) : '\u2014')),
+        over ? h('div', { class: 'down' }, `One contract already risks ${usd(stopDist * pv)} at this stop, more than your ${usd(budget)} risk.`) : null,
+        wrong ? h('div', { class: 'down' }, `For a ${d.type} position the target belongs ${k > 0 ? 'above' : 'below'} the entry and the stop ${k > 0 ? 'below' : 'above'} it.`) : null];
+      summary.replaceChildren(...lines.filter((x): x is HTMLElement => !!x));
+      ch();
+    };
+    const row = (label: string, ...ctl: HTMLElement[]) => [h('label', { class: 'f-label' }, label), h('div', { class: 'f-ctl pos-ctl' }, ...ctl)];
+    const root = h('div', { class: 'form' },
+      ...row('Account size', account), ...row('Risk', risk, unit),
+      ...row('Contracts', qty), h('label', { class: 'f-check wide' }, auto, h('span', null, 'Size the position from the risk')),
+      ...row('Entry price', entry),
+      h('div', { class: 'f-section wide' }, 'Profit level'), ...row('Ticks', tpT), ...row('Price', tpP),
+      h('div', { class: 'f-section wide' }, 'Stop level'), ...row('Ticks', slT), ...row('Price', slP),
+      h('div', { class: 'wide' }, summary));
+    sync();
+    return root;
   }
 
   contextMenu(cell: Cell, ev: MouseEvent, at: { price: number; time: number; drawing: Drawing | null; onAxis: boolean }) {
@@ -663,7 +722,8 @@ export class App {
     } else if (at.onAxis) {
       const mode = (m: ChartSettings['scaleMode']) => () => { c.scales = {}; this.applySettings({ scaleMode: m }); };
       items = [
-        { label: 'Auto-fit price scale', checked: c.scale('main').auto, onClick: () => { c.setAuto(!c.scale('main').auto); this.refreshBottom(); } },
+        s.autoScale ? { label: 'Auto-fit price scale', checked: c.scale('main').auto, onClick: () => { c.setAuto(!c.scale('main').auto); this.refreshBottom(); } } : { label: 'Fit price scale now', onClick: () => c.fitScale('main') },
+        { label: 'Keep auto-fitting continuously', checked: s.autoScale, onClick: () => { this.applySettings({ autoScale: !s.autoScale }, true); for (const x of this.cells) x.chart.fitScale('main'); this.refreshBottom(); } },
         { sep: true }, { label: 'Regular', checked: s.scaleMode === 'linear', onClick: mode('linear') }, { label: 'Logarithmic', checked: s.scaleMode === 'log', onClick: mode('log') }, { label: 'Percent', checked: s.scaleMode === 'percent', onClick: mode('percent') },
         { sep: true }, { label: 'Invert scale', checked: s.invert, hint: 'Alt+I', onClick: () => this.applySettings({ invert: !s.invert }) },
         { label: 'Countdown to bar close', checked: s.countdown, onClick: () => this.applySettings({ countdown: !s.countdown }) },
@@ -735,6 +795,7 @@ export class App {
       ],
       Scales: [
         { key: 'scaleMode', label: 'Price scale', type: 'select', options: [['linear', 'Regular'], ['log', 'Logarithmic'], ['percent', 'Percent']] }, { key: 'invert', label: 'Invert scale', type: 'bool' },
+        { key: 'autoScale', label: 'Keep auto-fitting the price scale (off: fitted once, then it stays put)', type: 'bool' },
         { key: 'indLabels', label: 'Indicator value labels on scale', type: 'bool' },
         { key: 'marginTop', label: 'Top margin %', type: 'int', min: 0, max: 45 }, { key: 'marginBottom', label: 'Bottom margin %', type: 'int', min: 0, max: 45 }, { key: 'rightBars', label: 'Right margin (bars)', type: 'int', min: 0, max: 500 },
         { key: 'timezone', label: 'Time zone', type: 'select', options: TIMEZONES },
@@ -766,7 +827,7 @@ export class App {
     const names = [...Object.keys(TABS), 'Themes', 'Interface'];
     let tab = names.includes(startTab) ? startTab : 'Candles', ok = false;
     const head = h('div', { class: 'cs-tabs' }), body = h('div', { class: 'cs-body' });
-    const changed = (k?: string) => { if (k === 'scaleMode') cell.chart.scales = {}; cell.chart.render(); this.renderAll(); };
+    const changed = (k?: string) => { if (k === 'scaleMode') cell.chart.scales = {}; if (k === 'autoScale') cell.chart.fitScale('main', false); cell.chart.render(); this.renderAll(); };
     const draw = () => {
       head.replaceChildren(...names.map((n) => h('button', { class: 'tr-tab' + (n === tab ? ' on' : ''), onclick: () => { tab = n; draw(); } }, n)));
       if (tab === 'Themes') {

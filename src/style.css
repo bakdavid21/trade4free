@@ -244,3 +244,8 @@ body.resizing { user-select: none; } body.resizing canvas { pointer-events: none
 .cs-prev { height: 64px; border-radius: 5px; display: flex; align-items: flex-start; justify-content: center; gap: 6px; overflow: hidden; }
 .cs-prev i { width: 9px; border-radius: 1px; display: block; }
 body.compact .top { height: 36px; } body.compact .tbtn { height: 26px; padding: 0 6px; } body.compact .bottom { height: 26px; } body.compact .left { width: 40px; } body.compact .tbtn span:not(.icw) { font-size: 12px; }
+
+/* position drawing inputs */
+.pos-ctl { display: flex; gap: 6px; justify-content: flex-end; }
+.pos-sum { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--panel2); display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pos-sum b { color: var(--text); } .pos-sum b.up { color: var(--up); } .pos-sum b.down, .pos-sum .down { color: var(--down); }
