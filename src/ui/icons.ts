@@ -59,6 +59,7 @@ const P: Record<string, string> = {
   journal: '<path d="M6 3h11a2 2 0 012 2v16H8a2 2 0 01-2-2zM6 19a2 2 0 012-2h11M10 8h5M10 12h5"/>',
   splith: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
   splitv: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
+  grip: '<circle cx="9" cy="6" r="1.3"/><circle cx="15" cy="6" r="1.3"/><circle cx="9" cy="12" r="1.3"/><circle cx="15" cy="12" r="1.3"/><circle cx="9" cy="18" r="1.3"/><circle cx="15" cy="18" r="1.3"/>',
   trade: '<path d="M7 4v12M4 13l3 3 3-3M17 20V8M14 11l3-3 3 3"/>',
   play: '<path d="M7 4l13 8-13 8z"/>',
   pause: '<path d="M8 4v16M16 4v16"/>',

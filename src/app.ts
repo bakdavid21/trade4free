@@ -15,6 +15,8 @@ interface Workspace {
   sync: { symbol: boolean; interval: boolean; crosshair: boolean; time: boolean };
   watchlist: string[]; favTfs: string[]; side: { open: boolean; tab: string; w?: number };
   magnet: boolean; stay: boolean; theme: 'dark' | 'light'; feed: FeedMode; lastTools: Record<string, string>; trade: TradeCfg; ui: { accent: string; compact: boolean; hideLeft: boolean; hideBottom: boolean };
+  /** Favourite drawing tools shown on the floating toolbar, and where the floating toolbars sit. */
+  favTools: string[]; favBar: { show: boolean; x: number; y: number }; dtbPos?: { x: number; y: number };
 }
 interface Templates { chart: Record<string, ChartSettings>; ind: Record<string, IndicatorInstance[]>; toolDefaults: Record<string, any>; tool: Record<string, Record<string, any>>; layouts: Record<string, Workspace> }
 
@@ -61,7 +63,7 @@ function defaultCfg(symbol = 'NQ', tf = '5', theme: 'dark' | 'light' = 'dark'): 
   return { symbol, tf, settings: { ...clone(DARK), ...(theme === 'light' ? LIGHT : {}) }, indicators: [newIndicator('vol')!], paneWeights: {} };
 }
 function defaultWs(): Workspace {
-  return { layout: '1', charts: [defaultCfg()], active: 0, sync: { symbol: false, interval: false, crosshair: true, time: false }, watchlist: ['ES', 'NQ', 'MES', 'MNQ', 'YM', 'RTY', 'CL', 'GC', '6E'], favTfs: ['1', '5', '15', '60', '240', '1D'], side: { open: true, tab: 'watch' }, magnet: false, stay: false, theme: 'dark', feed: 'auto', lastTools: {}, trade: defaultTrade(), ui: defaultUi() };
+  return { layout: '1', charts: [defaultCfg()], active: 0, sync: { symbol: false, interval: false, crosshair: true, time: false }, watchlist: ['ES', 'NQ', 'MES', 'MNQ', 'YM', 'RTY', 'CL', 'GC', '6E'], favTfs: ['1', '5', '15', '60', '240', '1D'], side: { open: true, tab: 'watch' }, magnet: false, stay: false, theme: 'dark', feed: 'auto', lastTools: {}, trade: defaultTrade(), ui: defaultUi(), favTools: ['trend', 'hline', 'rect', 'fib', 'long', 'short'], favBar: { show: true, x: 300, y: 40 } };
 }
 
 class Cell {
@@ -138,7 +140,7 @@ export class App {
   private undo: any[] = []; private redo: any[] = [];
   private top = h('div', { class: 'top' }); private left = h('div', { class: 'left' }); private grid = h('div', { class: 'grid' });
   private side = h('div', { class: 'side' }); private bottom = h('div', { class: 'bottom' }); private replayBar = h('div', { class: 'replay hidden' });
-  private dtb: HTMLElement | null = null; private clockEl = h('span', { class: 'clock' });
+  private dtb: HTMLElement | null = null; private favEl = h('div', { class: 'favbar hidden' }); private centerEl!: HTMLElement; private clockEl = h('span', { class: 'clock' });
   private quotes = new Map<string, { last: number; prev: number; tick: number; un: () => void }>();
   private replayTimer: any = null; private replaySpeed = 2; private clip: Drawing | null = null;
   save = debounce(() => store.set('ws', pure(this.ws)), 300);
@@ -154,6 +156,8 @@ export class App {
     this.dstore = store.get<Record<string, Drawing[]>>('drawings', {});
     this.ws.trade = { ...defaultTrade(), ...(this.ws.trade || {}) };
     this.ws.ui = { ...defaultUi(), ...(this.ws.ui || {}) };
+    if (!Array.isArray(this.ws.favTools)) this.ws.favTools = defaultWs().favTools;
+    this.ws.favBar = { ...defaultWs().favBar, ...(this.ws.favBar || {}) };
     this.feeds = new FeedManager(this.ws.feed);
     this.trade = new TradeUI(this);
     this.journal = new Journal(this);
@@ -165,7 +169,7 @@ export class App {
     };
     this.feeds.onSwitch = () => { for (const c of this.cells) c.load(); this.resubQuotes(); this.trade.build(); setTimeout(() => this.journal.sync(), 1500); toast(this.feeds.isDemo ? 'Using simulated demo data' : 'NinjaTrader connected: live data', this.feeds.isDemo ? 'info' : 'alert'); };
     document.body.classList.toggle('light', this.ws.theme === 'light');
-    root.append(h('div', { class: 'app' }, this.top, h('div', { class: 'mid' }, this.left, h('div', { class: 'center' }, this.grid, this.replayBar, this.trade.el), this.side), this.bottom));
+    root.append(h('div', { class: 'app' }, this.top, h('div', { class: 'mid' }, this.left, (this.centerEl = h('div', { class: 'center' }, this.grid, this.replayBar, this.trade.el, this.favEl)), this.side), this.bottom));
     this.buildCells(); this.refreshTop(); this.refreshLeft(); this.refreshSide(); this.refreshBottom(); this.resubQuotes(); this.trade.build(); this.applyUi();
     document.addEventListener('keydown', (e) => this.onKey(e));
     setInterval(() => this.tick(), 1000);
@@ -376,7 +380,8 @@ export class App {
     for (const g of TOOL_GROUPS) {
       const cur = this.ws.lastTools[g.id] && g.tools.includes(this.ws.lastTools[g.id]) ? this.ws.lastTools[g.id] : g.tools[0];
       const wrap: HTMLElement = h('div', { class: 'lgroup' });
-      const fly = () => menu(wrap, [{ title: g.name }, ...g.tools.map((t): MenuItem => ({ label: toolDef(t)!.name, icon: t, checked: false, onClick: () => this.setTool(t) }))], { side: 'right' });
+      const star = (t: string) => { const on = () => this.ws.favTools.includes(t); const b: HTMLElement = h('span', { class: 'fav-star' + (on() ? ' on' : ''), title: 'Show on the floating favourites toolbar', html: icon('star', 15), onclick: (e: Event) => { e.stopPropagation(); this.ws.favTools = on() ? this.ws.favTools.filter((x) => x !== t) : [...this.ws.favTools, t]; if (this.ws.favTools.length) this.ws.favBar.show = true; b.classList.toggle('on', on()); this.save(); this.refreshFav(); } }); return b; };
+      const fly = () => menu(wrap, [{ title: g.name }, ...g.tools.map((t): MenuItem => ({ label: toolDef(t)!.name, icon: t, checked: false, onClick: () => this.setTool(t), right: star(t) }))], { side: 'right' });
       wrap.append(h('button', { class: 'lbtn' + (g.tools.includes(this.tool) ? ' on' : ''), title: toolDef(cur)!.name + ' (right-click for more)', html: icon(cur, 20), onclick: () => this.setTool(cur), oncontextmenu: (e: Event) => { e.preventDefault(); fly(); } }),
         h('button', { class: 'lcaret', title: g.name, onclick: fly, html: '<svg width="6" height="10" viewBox="0 0 6 10"><path d="M1 1l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.500"/></svg>' }));
       kids.push(wrap);
@@ -392,6 +397,28 @@ export class App {
       b(this.hideAll ? 'eyeoff' : 'eye', 'Hide all drawings', this.hideAll, () => { this.hideAll = !this.hideAll; for (const c of this.cells) { c.chart.hideDrawings = this.hideAll; c.chart.render(); } this.refreshLeft(); }),
       trash);
     this.left.replaceChildren(...kids);
+    this.refreshFav();
+  }
+  /** Starts dragging a floating toolbar; `done` receives its final position inside `box`. */
+  private dragFloat(e: PointerEvent, el: HTMLElement, box: HTMLElement, done: (x: number, y: number) => void) {
+    e.preventDefault();
+    const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), ox = e.clientX - r.left, oy = e.clientY - r.top;
+    let x = r.left - b.left, y = r.top - b.top;
+    const mv = (ev: PointerEvent) => { x = clamp(ev.clientX - b.left - ox, 0, Math.max(0, b.width - r.width)); y = clamp(ev.clientY - b.top - oy, 0, Math.max(0, b.height - r.height)); el.style.left = x + 'px'; el.style.top = y + 'px'; el.style.transform = 'none'; };
+    const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); document.body.classList.remove('resizing'); done(Math.round(x), Math.round(y)); };
+    addEventListener('pointermove', mv); addEventListener('pointerup', up); document.body.classList.add('resizing');
+  }
+  /** Floating toolbar with the starred drawing tools; drag it anywhere over the charts. */
+  refreshFav() {
+    const fb = this.ws.favBar, tools = this.ws.favTools.filter((t) => toolDef(t)), el = this.favEl;
+    el.classList.toggle('hidden', !fb.show || !tools.length);
+    if (!fb.show || !tools.length) return;
+    el.style.left = fb.x + 'px'; el.style.top = fb.y + 'px';
+    el.replaceChildren(
+      h('span', { class: 'fav-grip', title: 'Drag to move', html: icon('grip', 16), onpointerdown: (e: PointerEvent) => this.dragFloat(e, el, this.centerEl, (x, y) => { fb.x = x; fb.y = y; this.save(); }) }),
+      ...tools.map((t) => h('button', { class: 'lbtn' + (this.tool === t ? ' on' : ''), title: toolDef(t)!.name, html: icon(t, 20), onclick: () => this.setTool(this.tool === t ? 'cursor' : t), oncontextmenu: (e: Event) => { e.preventDefault(); this.ws.favTools = this.ws.favTools.filter((x) => x !== t); this.save(); this.refreshFav(); } })),
+      h('button', { class: 'ibtn', title: 'Hide this toolbar (bring it back from the layout menu)', html: icon('x', 14), onclick: () => { fb.show = false; this.save(); this.refreshFav(); } }));
+    requestAnimationFrame(() => { const b = this.centerEl.getBoundingClientRect(), r = el.getBoundingClientRect(); if (r.width && (fb.x > b.width - r.width || fb.y > b.height - r.height)) { fb.x = clamp(fb.x, 0, Math.max(0, b.width - r.width)); fb.y = clamp(fb.y, 0, Math.max(0, b.height - r.height)); el.style.left = fb.x + 'px'; el.style.top = fb.y + 'px'; } });
   }
   private afterDrawings() { this.saveDrawings(); this.renderAll(); this.refreshSide(); }
 
@@ -602,7 +629,8 @@ export class App {
     if (!d) return;
     const def = toolDef(d.type); if (!def) return;
     const ch = () => { this.saveDrawings(); this.renderAll(); };
-    const bar = h('div', { class: 'dtb' }, h('span', { class: 'dtb-name' }, def.name));
+    const bar: HTMLElement = h('div', { class: 'dtb' }, h('span', { class: 'fav-grip', title: 'Drag to move', html: icon('grip', 16), onpointerdown: (e: PointerEvent) => this.dragFloat(e, bar, cell.el, (x, y) => { this.ws.dtbPos = { x, y }; this.save(); }), ondblclick: () => { delete this.ws.dtbPos; this.save(); bar.style.left = ''; bar.style.top = ''; bar.style.transform = ''; } }), h('span', { class: 'dtb-name' }, def.name));
+    if (this.ws.dtbPos) { bar.style.left = this.ws.dtbPos.x + 'px'; bar.style.top = this.ws.dtbPos.y + 'px'; bar.style.transform = 'none'; }
     for (const f of def.fields) {
       if (f.type === 'color' && d.style[f.key]) bar.append(colorButton(d.style[f.key], (c) => { d.style[f.key] = c; ch(); }, f.label));
       else if (f.type === 'width') bar.append(h('select', { class: 'inp mini', title: 'Line width', onchange: (e: any) => { d.style[f.key] = +e.target.value; ch(); } }, [1, 2, 3, 4, 5, 6].map((n) => h('option', { value: n, selected: n === d.style[f.key] }, n + ' px'))));
@@ -615,6 +643,7 @@ export class App {
       ib('copy', 'Clone (Ctrl+C, Ctrl+V)', () => this.cloneDrawing(cell, d)),
       ib('trash', 'Remove (Del)', () => cell.chart.deleteSelected()));
     cell.el.append(bar); this.dtb = bar;
+    if (this.ws.dtbPos) requestAnimationFrame(() => { const b = cell.el.getBoundingClientRect(), r = bar.getBoundingClientRect(); if (r.width) { bar.style.left = clamp(this.ws.dtbPos!.x, 0, Math.max(0, b.width - r.width)) + 'px'; bar.style.top = clamp(this.ws.dtbPos!.y, 0, Math.max(0, b.height - r.height)) + 'px'; } });
   }
   cloneDrawing(cell: Cell, d: Drawing) {
     const c = cell.chart, n: Drawing = pure(d); n.id = uid();
@@ -908,6 +937,7 @@ export class App {
       item('Close chart', 'x', () => this.closeActive(), '', this.cells.length < 2),
       h('div', { class: 'muted pad' }, 'Drag the line between two charts to resize them; double-click it to even them out.'));
     box.append(h('div', { class: 'menu-title' }, 'Panels'));
+    box.append(h('label', { class: 'f-check pad' }, h('input', { type: 'checkbox', checked: this.ws.favBar.show, onchange: (e: any) => { this.ws.favBar.show = e.target.checked; this.save(); this.refreshFav(); } }), h('span', null, 'Floating favourites toolbar')));
     for (const [k, label] of [['hideLeft', 'Drawing toolbar'], ['hideBottom', 'Bottom bar']] as const)
       box.append(h('label', { class: 'f-check pad' }, h('input', { type: 'checkbox', checked: !this.ws.ui[k], onchange: (e: any) => { this.ws.ui[k] = !e.target.checked; this.applyUi(); } }), h('span', null, label)));
     box.append(h('div', { class: 'menu-title' }, 'Sync across charts'));
