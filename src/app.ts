@@ -392,7 +392,7 @@ export class App {
     ], { side: 'right' }));
     kids.push(h('div', { class: 'lsep' }), b('measure', 'Measure (Shift + drag)', this.tool === 'measure', () => this.setTool('measure')),
       b('magnet', 'Magnet: snap to open/high/low/close (hold Ctrl to flip)', this.ws.magnet, () => { this.ws.magnet = !this.ws.magnet; for (const c of this.cells) c.chart.magnet = this.ws.magnet; this.save(); this.refreshLeft(); }),
-      b('pencil', 'Stay in drawing mode', this.ws.stay, () => { this.ws.stay = !this.ws.stay; for (const c of this.cells) c.chart.stay = this.ws.stay; this.save(); this.refreshLeft(); }),
+      b('pencil', 'Stay in drawing mode: keep the tool selected after each drawing (Esc to stop)', this.ws.stay, () => { this.ws.stay = !this.ws.stay; for (const c of this.cells) c.chart.stay = this.ws.stay; this.save(); this.refreshLeft(); toast(this.ws.stay ? 'Stay in drawing mode is on: pick a tool and keep drawing with it. Press Esc to go back to the cursor.' : 'Stay in drawing mode is off: the cursor comes back after each drawing.', 'info', 4500); }),
       b(this.lockAll ? 'lock' : 'unlock', 'Lock all drawings', this.lockAll, () => { this.lockAll = !this.lockAll; for (const c of this.cells) c.chart.lockDrawings = this.lockAll; this.refreshLeft(); }),
       b(this.hideAll ? 'eyeoff' : 'eye', 'Hide all drawings', this.hideAll, () => { this.hideAll = !this.hideAll; for (const c of this.cells) { c.chart.hideDrawings = this.hideAll; c.chart.render(); } this.refreshLeft(); }),
       trash);
