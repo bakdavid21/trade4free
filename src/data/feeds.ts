@@ -1,5 +1,5 @@
 import { Bar, SymbolInfo, Timeframe, tfMs } from '../types';
-import { beat } from '../util';
+import { beat, store } from '../util';
 
 export interface SubHandlers {
   onHistory(bars: Bar[], info: SymbolInfo): void;
@@ -179,7 +179,22 @@ export class DemoFeed implements Feed {
 // =====================================================================
 interface NSub { cur?: Bar; timer?: any; id: number; symbol: string; tf: Timeframe; h: SubHandlers; n: number; earliestRaw: number; span: number; empty: number; more: Map<number, (b: Bar[]) => void>; dead: boolean }
 
-export const BRIDGE_URL = 'ws://127.0.0.1:47800/';
+const HOST = location.hostname;
+/** True when this page was opened from another device (a phone) through the bridge, not on the NinjaTrader computer. */
+export const PHONE = !(HOST === '' || HOST === 'localhost' || HOST === '127.0.0.1' || HOST === '[::1]' || HOST.endsWith('.localhost'));
+/** The pairing key arrives once in the link (#k=...), is kept on the device and taken out of the address bar. */
+function pairingKey(): string {
+  const m = /[#&]k=([\w-]+)/.exec(location.hash);
+  if (m) { store.set('phoneKey', m[1]); try { history.replaceState(null, '', location.pathname + location.search); } catch { /* keep the hash */ } }
+  return store.get('phoneKey', '');
+}
+export const PHONE_KEY = PHONE ? pairingKey() : '';
+export const BRIDGE_URL = PHONE ? `ws://${location.host}/` : 'ws://127.0.0.1:47800/';
+/** Phone access settings, as the bridge reports them to the app on the NinjaTrader computer. */
+export interface RemoteInfo { on: boolean; trade: boolean; tsOnly?: boolean; key: string; port: number; phones: number; host: string; ips: string[] }
+
+/** Copy trading as the bridge reports it: the leader account, its followers and whether it is running. */
+export interface CopyInfo { on: boolean; leader: string; stops: boolean; n: number; level: string; msg: string; followers: { name: string; ratio: number; state: string }[]; accounts: string[] }
 
 export class NinjaFeed implements Feed, Broker {
   id = 'ninja' as const;
@@ -191,6 +206,20 @@ export class NinjaFeed implements Feed, Broker {
   private nextId = 1;
   private searches = new Map<number, (r: SymbolInfo[]) => void>();
   private qsubs = new Map<string, Set<(q: Quote) => void>>();
+  /** This device may place, change and cancel orders (a phone only when that is switched on at the computer). */
+  orders = true;
+  remote: RemoteInfo | null = null;
+  onRemote: () => void = () => {};
+  onLayout: (json: string) => void = () => {};
+  /** on | off | trade|on | trade|off | scope|ts | scope|all | newkey | status. The bridge only listens to the computer's own app. */
+  setRemote(cmd: string) { this.send('remote|' + cmd); }
+  /** Leaves the computer's chart layout with the bridge so a phone can copy it. */
+  putLayout(json: string) { if (this.remote?.on) this.send('put|' + json); }
+  askLayout() { this.send('get'); }
+  copy: CopyInfo | null = null;
+  onCopy: () => void = () => {};
+  /** set|leader|1|account:multiplier|… | on | off | flat. Settings and switching on only work from the computer's own app. */
+  copyCmd(cmd: string) { this.send('copy|' + cmd); }
   private enabled = false;
   private beating = false;
   private retryAt = 0;
@@ -222,6 +251,7 @@ export class NinjaFeed implements Feed, Broker {
   order(o: OrderReq): Promise<string | null> {
     return new Promise((res) => {
       if (!this.ready) return res('NinjaTrader is not connected.');
+      if (!this.orders) return res('Trading from the phone is switched off. Switch it on in trade4free on the computer (Phone button).');
       const id = this.nextId++, clean = (x: string) => x.replace(/\|/g, '');
       this.acks.set(id, res);
       const lim = o.type === 'limit' ? o.price || 0 : 0, stp = o.type === 'stop' ? o.price || 0 : 0;
@@ -248,7 +278,8 @@ export class NinjaFeed implements Feed, Broker {
   private connect() {
     if (!this.enabled) return;
     let ws: WebSocket;
-    try { ws = new WebSocket(BRIDGE_URL); } catch { this.retryAt = Date.now() + 3000; return; }
+    // A phone proves itself with the pairing key, passed as a sub-protocol so it stays out of the address.
+    try { ws = PHONE ? new WebSocket(BRIDGE_URL, ['t4f', 'k.' + (PHONE_KEY || 'none')]) : new WebSocket(BRIDGE_URL); } catch { this.retryAt = Date.now() + 3000; return; }
     this.ws = ws;
     ws.onopen = () => {
       this.connected = true; this.tries = 0;
@@ -261,7 +292,7 @@ export class NinjaFeed implements Feed, Broker {
       const was = this.connected;
       this.connected = false;
       this.ws = null;
-      this.canTrade = false; this.conns = []; this.accounts = [];
+      this.canTrade = false; this.conns = []; this.accounts = []; this.remote = null; if (this.copy) { this.copy = null; this.onCopy(); }
       for (const r of this.acks.values()) r('The connection to NinjaTrader was lost. Check the Orders tab in NinjaTrader.');
       this.acks.clear();
       if (was) this.lostAt = Date.now();
@@ -288,7 +319,10 @@ export class NinjaFeed implements Feed, Broker {
 
   private handle(m: any) {
     switch (m.type) {
-      case 'hello': this.version = m.version || ''; this.canTrade = !!m.trade; this.onStatus(); break;
+      case 'hello': this.version = m.version || ''; this.canTrade = !!m.trade; this.orders = m.orders ?? !!m.trade; this.onStatus(); break;
+      case 'remote': this.remote = m; this.onRemote(); break;
+      case 'copy': this.copy = m; this.onCopy(); break;
+      case 'layout': this.onLayout(m.data || ''); break;
       case 'trade': { const was = this.online; this.conns = m.conns || []; this.accounts = m.accounts || []; this.onChange(); if (was !== this.online) this.onStatus(); break; }
       case 'orderack': { const r = this.acks.get(m.reqId); if (r) { this.acks.delete(m.reqId); r(m.ok ? null : m.message || 'Order was not accepted'); } break; }
       case 'notice': this.onNotice(m.level, m.message); break;

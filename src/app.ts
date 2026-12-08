@@ -1,5 +1,6 @@
 import { Alert, SymbolInfo, Timeframe, parseTf, tfFromKey, tfKey, tfLabel, tfLong } from './types';
-import { FeedManager, FeedMode, Subscription, BRIDGE_URL } from './data/feeds';
+import { FeedManager, FeedMode, Subscription, BRIDGE_URL, PHONE, PHONE_KEY } from './data/feeds';
+import { qrSvg } from './ui/qr';
 import { Chart, ChartSettings, CHART_TYPES, DARK, LIGHT, THEMES, FONTS } from './chart/chart';
 import { INDICATORS, IndicatorInstance, SOURCES, indicatorDef, indicatorTitle, newIndicator, repairIndicator } from './chart/indicators';
 import { smtAuto, smtSymbol } from './chart/ict';
@@ -11,6 +12,7 @@ import { icon } from './ui/icons';
 import { TradeUI, TradeCfg, defaultTrade } from './trade';
 import { Journal } from './journal';
 import { SetupScanner } from './scanner';
+import { tgBotName, tgCfg, tgFindChat, tgReady, tgSave, tgSend } from './telegram';
 
 interface ChartCfg { symbol: string; tf: string; settings: ChartSettings; indicators: IndicatorInstance[]; paneWeights: Record<string, number> }
 interface Workspace {
@@ -52,6 +54,11 @@ const miniOf = (sp: Spec, size = 1): HTMLElement => (typeof sp === 'number' ? h(
 const MAX_CHARTS = 16;
 /** Oldest bridge add-on version this app works with fully. */
 const BRIDGE_NEEDED = 1.3;
+/** Bridge version that can serve a phone. */
+const BRIDGE_PHONE = 1.5;
+/** Bridge version that can copy trades between accounts. */
+const BRIDGE_COPY = 1.6;
+const PHONE_WAIT = PHONE_KEY ? 'Connecting to your computer… NinjaTrader and trade4free have to be running there, with phone access switched on.' : 'This phone is not paired. In trade4free on your computer press the Phone button and scan the code.';
 const ALL_TFS: [string, string[]][] = [
   ['Ticks', ['100T', '500T', '1000T', '2000T']], ['Seconds', ['1S', '5S', '15S', '30S']], ['Minutes', ['1', '2', '3', '5', '10', '15', '30', '45']],
   ['Hours', ['60', '120', '180', '240']], ['Days', ['1D', '1W', '1M']], ['Range / volume', ['10R', '20R', '1000V', '5000V']],
@@ -129,7 +136,7 @@ class Cell {
     const gen = ++this.gen, tf = this.tf, c = this.chart, feed = this.app.feeds.active;
     c.drawings = this.app.drawingsFor(this.cfg.symbol);
     c.tf = tf; c.info = { ...c.info, symbol: this.cfg.symbol, description: '', exchange: '' };
-    if (this.app.feeds.mode === 'ninja' && !this.app.feeds.ninja.connected) { c.clear('Waiting for NinjaTrader bridge…'); }
+    if (this.app.feeds.mode === 'ninja' && !this.app.feeds.ninja.connected) { c.clear(PHONE ? PHONE_WAIT : 'Waiting for NinjaTrader bridge…'); }
     else c.clear(`Loading ${this.cfg.symbol} ${tfLabel(tf)}…`);
     this.sub = feed.subscribe(this.cfg.symbol, tf, {
       // History arrives again after a reconnect: refresh the candles, keep the view where it was.
@@ -168,8 +175,17 @@ export class App {
   private dtb: HTMLElement | null = null; private favEl = h('div', { class: 'favbar hidden' }); private centerEl!: HTMLElement; private clockEl = h('span', { class: 'clock' });
   private quotes = new Map<string, { last: number; prev: number; tick: number; un: () => void }>();
   private replayTimer: any = null; private replaySpeed = 2; private clip: Drawing | null = null;
-  save = debounce(() => store.set('ws', pure(this.ws)), 300);
-  saveDrawings = debounce(() => store.set('drawings', pure(this.dstore)), 300);
+  /** Narrow or touch screen: one chart, panels as sheets, bigger buttons. */
+  private mq = matchMedia('(max-width: 760px), (pointer: coarse) and (max-width: 960px)');
+  get small() { return this.mq.matches; }
+  /** A phone that has never been used starts with a copy of the computer's charts. */
+  private fresh = PHONE && store.get<any>('ws', null) === null;
+  private wantLayout: '' | 'auto' | 'asked' = ''; private frozen = false; private phoneDraw: (() => void) | null = null;
+  private copyDraw: (() => void) | null = null; private copyN: number | null = null; private copyWasOn = false;
+  /** Leaves this computer's charts with the bridge, for a phone to copy. */
+  private shareLayout = debounce(() => { if (!PHONE && this.feeds.ninja.remote?.on) this.feeds.ninja.putLayout(JSON.stringify({ v: 1, ws: pure(this.ws), drawings: pure(this.dstore), tpl: pure(this.tpl) })); }, 2500);
+  save = debounce(() => { if (this.frozen) return; store.set('ws', pure(this.ws)); this.shareLayout(); }, 300);
+  saveDrawings = debounce(() => { if (this.frozen) return; store.set('drawings', pure(this.dstore)); this.shareLayout(); }, 300);
   saveTpl = () => store.set('tpl', pure(this.tpl));
   saveAlerts = () => store.set('alerts', this.alerts);
 
@@ -183,12 +199,20 @@ export class App {
     this.ws.ui = { ...defaultUi(), ...(this.ws.ui || {}) };
     if (!Array.isArray(this.ws.favTools)) this.ws.favTools = defaultWs().favTools;
     this.ws.favBar = { ...defaultWs().favBar, ...(this.ws.favBar || {}) };
-    this.feeds = new FeedManager(this.ws.feed);
+    this.feeds = new FeedManager(PHONE ? 'ninja' : this.ws.feed);
+    document.body.classList.toggle('phone', this.small);
+    if (this.small) this.ws.side.open = false;
+    this.mq.addEventListener('change', () => { document.body.classList.toggle('phone', this.small); document.body.classList.remove('draw'); this.refreshTop(); this.refreshSide(); });
+    const nj = this.feeds.ninja;
+    nj.onRemote = () => { this.refreshTop(); this.phoneDraw?.(); this.shareLayout(); };
+    nj.onLayout = (json) => this.importLayout(json);
+    nj.onCopy = () => this.onCopy();
     this.trade = new TradeUI(this);
     this.journal = new Journal(this);
     setTimeout(() => this.journal.sync(), 4000);
     this.feeds.onChange = () => {
       this.refreshTop();
+      if (this.fresh && nj.connected && nj.version) { this.fresh = false; this.wantLayout = 'auto'; nj.askLayout(); }
       const v = this.feeds.ninja.version;
       if (v && parseFloat(v) < BRIDGE_NEEDED && !this.warnedBridge) { this.warnedBridge = true; toast(`The NinjaTrader bridge is out of date (v${v}). Run Install.cmd again, then press F5 in NinjaTrader's NinjaScript Editor.`, 'error', 15000); }
     };
@@ -213,8 +237,9 @@ export class App {
       toast('\u2605 ' + msg + ' Click to open that timeframe.', 'alert', 20000, () => { const c = this.cells.find((x) => rootOf(x.cfg.symbol) === rootOf(symbol)) || this.cell; this.activate(c.idx); this.setTf(tf, c); });
       beep(); if (a.stage === 'confirmed') setTimeout(beep, 450);
       if ('Notification' in window && Notification.permission === 'granted') try { new Notification('trade4free: A+ ' + side + ' ' + where, { body: msg }); } catch { /* unsupported */ }
+      this.phone((a.stage === 'forming' ? '\u23f3 ' : '\u2705 ') + msg);
     });
-    window.addEventListener('beforeunload', () => { store.set('ws', pure(this.ws)); store.set('drawings', pure(this.dstore)); });
+    window.addEventListener('beforeunload', () => { if (this.frozen) return; store.set('ws', pure(this.ws)); store.set('drawings', pure(this.dstore)); });
   }
 
   // ------------------------------------------------------------------ basics
@@ -307,6 +332,7 @@ export class App {
     sym = sym.trim().toUpperCase(); if (!sym) return;
     const targets = this.ws.sync.symbol ? this.cells : [cell];
     for (const c of targets) { c.cfg.symbol = sym; c.chart.replayOn = false; c.load(); }
+    if (this.small) this.ws.side.open = false;
     this.refreshTop(); this.refreshSide(); this.refreshReplay(); this.save();
   }
   setTf(tf: Timeframe, cell = this.cell) {
@@ -350,6 +376,7 @@ export class App {
     const tplBtn: HTMLElement = btn('template', 'Templates', () => this.templatesMenu(tplBtn), 'Templates');
     const layBtn: HTMLElement = btn('layout', 'Layout and sync', () => this.layoutMenu(layBtn));
     const camBtn: HTMLElement = btn('camera', 'Screenshot', () => menu(camBtn, [{ label: 'Download image', icon: 'download', hint: 'Alt+S', onClick: () => this.screenshot(false) }, { label: 'Copy image', icon: 'copy', onClick: () => this.screenshot(true) }, { label: 'Export chart data (CSV)', icon: 'list', onClick: () => this.exportCsv() }]));
+    if (this.small) { this.phoneTop(c, state); return; }
     const feedBtn: HTMLElement = h('button', { class: 'feed ' + state, title: 'Data source', onclick: () => this.feedMenu(feedBtn) }, h('i'), state === 'live' ? 'NinjaTrader' : state === 'wait' ? (f.ninja.connected ? 'NinjaTrader: not logged in' : f.ninja.holding ? 'Reconnecting to NinjaTrader…' : 'Waiting for NinjaTrader') : 'Demo data');
     this.top.replaceChildren(
       h('div', { class: 'logo', title: 'trade4free' }, h('span', { class: 'logo-mark', html: '<svg viewBox="0 0 32 32" width="22" height="22"><path d="M9 22V12M16 25V8M23 19v-9" stroke="currentColor" stroke-width="3.400" stroke-linecap="round" fill="none"/></svg>' }), h('b', null, 'trade', h('em', null, '4'), 'free')),
@@ -365,12 +392,194 @@ export class App {
       h('div', { class: 'sep' }),
       btn('undo', 'Undo (Ctrl+Z)', () => this.doUndo(), '', this.undo.length ? '' : 'dim'), btn('redo', 'Redo (Ctrl+Y)', () => this.doRedo(), '', this.redo.length ? '' : 'dim'),
       h('div', { class: 'grow' }),
-      feedBtn, layBtn,
+      feedBtn, btn('copytrade', f.ninja.copy?.on ? 'Copy trading is ON' : 'Copy trading: repeat one account\'s trades on your other accounts', () => this.copyDialog(), '', f.ninja.copy?.on ? 'on copy-on' : ''),
+      PHONE ? null : btn('phone', 'Use trade4free on your phone', () => this.phoneDialog(), '', f.ninja.remote?.on ? 'on' : ''), layBtn,
       btn('gear', 'Chart settings', () => this.chartSettings()), camBtn,
       btn(this.ws.theme === 'dark' ? 'moon' : 'sun', 'Light / dark theme', () => this.setTheme(this.ws.theme === 'dark' ? 'light' : 'dark')),
       btn('fullscreen', 'Fullscreen', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())),
     );
   }
+  /** Top bar for a phone: symbol, timeframes and a few icons; everything else is in the menu. */
+  private phoneTop(c: Cell, state: string) {
+    const s = c.cfg.settings, tfk = c.cfg.tf, f = this.feeds;
+    const b = (iconName: string, title: string, onClick: () => void, on = false) => h('button', { class: 'tbtn ico' + (on ? ' on' : ''), title, onclick: onClick }, ic(iconName, 20));
+    const tfs = this.ws.favTfs.includes(tfk) ? this.ws.favTfs : [...this.ws.favTfs, tfk];
+    const tfMore: HTMLElement = h('button', { class: 'tbtn narrow', title: 'All timeframes', onclick: () => this.tfMenu(tfMore) }, ic('caret', 14));
+    const sheet = (tab: string) => { const sd = this.ws.side; if (sd.open && sd.tab === tab) sd.open = false; else { sd.open = true; sd.tab = tab; } this.refreshSide(); this.refreshTop(); };
+    const drawOn = document.body.classList.contains('draw');
+    const status = state === 'live' ? 'Live data from your NinjaTrader' : state === 'demo' ? 'Simulated demo data' : PHONE ? PHONE_WAIT : f.ninja.connected ? 'NinjaTrader is not logged in to a data feed' : 'Waiting for NinjaTrader';
+    const more: HTMLElement = b('more', 'More', () => menu(more, [
+      { title: status },
+      PHONE && { label: 'Copy charts from computer', icon: 'copy', onClick: () => this.copyFromComputer() },
+      { label: 'Add alert', icon: 'bell', onClick: () => this.alertDialog() },
+      { label: 'Alerts', icon: 'bell', onClick: () => sheet('alerts') },
+      { label: 'Objects', icon: 'layers', onClick: () => sheet('objects') },
+      { label: 'Templates', icon: 'template', onClick: () => this.templatesMenu(more) },
+      { label: 'Bar replay', icon: 'replay', checked: c.chart.replayOn || c.chart.replayPicking, onClick: () => this.toggleReplay() },
+      { label: 'Journal', icon: 'journal', onClick: () => this.journal.toggle() },
+      { label: 'Copy trading', icon: 'copytrade', checked: !!f.ninja.copy?.on, onClick: () => this.copyDialog() },
+      { label: 'Chart settings', icon: 'gear', onClick: () => this.chartSettings() },
+      { label: this.ws.theme === 'dark' ? 'Light theme' : 'Dark theme', icon: this.ws.theme === 'dark' ? 'sun' : 'moon', onClick: () => this.setTheme(this.ws.theme === 'dark' ? 'light' : 'dark') },
+      { label: 'Fullscreen', icon: 'fullscreen', onClick: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.()) },
+      { sep: true }, { title: 'Chart type' },
+      ...CHART_TYPES.map(([id, name]): MenuItem => ({ label: name, checked: s.chartType === id, onClick: () => this.applySettings({ chartType: id }) })),
+    ]));
+    this.top.replaceChildren(
+      h('button', { class: 'tbtn sym', title: 'Change symbol', onclick: () => this.symbolSearch() }, h('i', { class: 'dot ' + state }), h('span', null, rootOf(c.info?.symbol || c.cfg.symbol))),
+      h('div', { class: 'tfs' }, tfs.map((k) => h('button', { class: 'tbtn tf' + (k === tfk ? ' on' : ''), onclick: () => this.setTf(tfFromKey(k)) }, tfLabel(tfFromKey(k)))), tfMore),
+      h('div', { class: 'grow' }),
+      b('fx', 'Indicators', () => this.indicatorsDialog()),
+      b('pencil', 'Drawing tools', () => { document.body.classList.toggle('draw'); if (!document.body.classList.contains('draw')) this.setTool('cursor'); this.refreshTop(); for (const x of this.cells) x.chart.resize(); }, drawOn),
+      b('list', 'Watchlist', () => sheet('watch'), this.ws.side.open && this.ws.side.tab === 'watch'),
+      b('trade', 'Trading panel', () => this.trade.toggle(), this.ws.trade.open),
+      more,
+    );
+  }
+
+  // ------------------------------------------------------------------ copy trading
+  /** News from the copier in NinjaTrader: redraw, and make sure a stop never goes unnoticed. */
+  private onCopy() {
+    const c = this.feeds.ninja.copy;
+    if (!c) { this.copyN = null; this.refreshTop(); this.copyDraw?.(); this.trade.update(); return; }
+    if (this.copyN === null) {
+      // First word after (re)connecting. If it was running before, NinjaTrader or its add-on restarted and it is off now.
+      if (this.copyWasOn && !c.on) { const m = 'Copy trading is OFF: NinjaTrader or its add-on restarted. Positions and orders were left as they are, check every account.'; toast(m, 'error', 20000); this.phone('\u26a0\ufe0f ' + m); }
+    } else if (c.n !== this.copyN && c.msg) {
+      const bad = c.level === 'error';
+      toast(c.msg, bad ? 'error' : 'alert', bad ? 20000 : 5000);
+      if (bad) { beep(); this.phone('\u26a0\ufe0f ' + c.msg); }
+    }
+    this.copyN = c.n; this.copyWasOn = c.on;
+    this.refreshTop(); this.copyDraw?.(); this.trade.update();
+  }
+  /** Leader, followers and multipliers; start, stop and flatten everything. The copying itself runs inside NinjaTrader. */
+  copyDialog() {
+    const n = this.feeds.ninja, body = h('div', { class: 'dlg-text ph cpy' });
+    const draw = () => {
+      const c = n.copy;
+      if (!n.connected) { body.replaceChildren(h('p', null, PHONE ? PHONE_WAIT : 'NinjaTrader is not connected. Start it (with the trade4free add-on) and this window fills in by itself.')); return; }
+      if (!c || parseFloat(n.version || '0') < BRIDGE_COPY) {
+        body.replaceChildren(h('p', null, `Copy trading needs version ${BRIDGE_COPY} of the NinjaTrader add-on${n.version ? ` (you have ${n.version})` : ''}.`),
+          h('ol', null, h('li', null, 'Double-click ', h('b', null, 'Install.cmd'), ' in the trade4free folder.'), h('li', null, 'In NinjaTrader open ', h('b', null, 'New → NinjaScript Editor'), ', click inside it and press ', h('b', null, 'F5'), '.'), h('li', null, 'Come back here; this window updates by itself.')));
+        return;
+      }
+      const local = !PHONE, edit = local && !c.on;
+      const picked = new Map(c.followers.map((f) => [f.name, f.ratio]));
+      const put = (leader: string, stops: boolean, fs: Map<string, number>) => n.copyCmd(['set', leader, stops ? '1' : '0', ...[...fs].filter(([name]) => name !== leader).map(([name, r]) => name + ':' + r)].join('|'));
+      const names = [...new Set([...c.accounts, c.leader, ...c.followers.map((f) => f.name)].filter(Boolean))];
+      const kids: (HTMLElement | null)[] = [];
+      kids.push(h('div', { class: 'ct-state' + (c.on ? ' on' : c.level === 'error' && c.msg ? ' bad' : '') },
+        h('b', null, c.on ? 'Copy trading is ON' : 'Copy trading is off'),
+        h('span', null, c.on ? `Every position on ${c.leader} is repeated on the followers.` : c.level === 'error' && c.msg ? c.msg : 'Nothing is copied.')));
+      if (!names.length) kids.push(h('p', null, 'NinjaTrader reported no accounts. Connect your accounts in NinjaTrader (Connections menu).'));
+      else {
+        kids.push(h('label', { class: 'ct-row' }, h('b', null, 'Leader'), h('select', { class: 'inp', disabled: !edit, title: 'The account you trade on', onchange: (e: any) => put(e.target.value, c.stops, picked) },
+          h('option', { value: '', selected: !c.leader }, 'Choose the account you trade on'), names.map((a) => h('option', { value: a, selected: a === c.leader }, a + (c.accounts.includes(a) ? '' : ' (not connected)'))))));
+        const rows = names.filter((a) => a !== c.leader).map((a) => {
+          const on = picked.has(a), st = c.followers.find((f) => f.name === a)?.state || '';
+          return h('div', { class: 'ct-f' + (on ? ' on' : '') },
+            h('label', null, h('input', { type: 'checkbox', checked: on, disabled: !edit, onchange: (e: any) => { if (e.target.checked) picked.set(a, 1); else picked.delete(a); put(c.leader, c.stops, picked); } }), h('span', null, a + (c.accounts.includes(a) ? '' : ' (not connected)'))),
+            c.on && on ? h('i', { class: 'ct-st ' + st }, st === 'ok' ? 'in line' : st === 'syncing' ? 'catching up…' : '') : null,
+            h('label', { class: 'ct-x', title: 'Size multiplier: 1 = same size as the leader, 2 = double, 0.5 = half (rounded, never less than 1 contract)' }, '×',
+              h('input', { class: 'inp mini', type: 'number', min: 0.1, max: 50, step: 0.5, value: on ? picked.get(a) : 1, disabled: !edit || !on, onchange: (e: any) => { const v = +e.target.value; if (v > 0) { picked.set(a, Math.min(v, 50)); put(c.leader, c.stops, picked); } else draw(); } })));
+        });
+        kids.push(h('div', { class: 'ct-list' }, h('b', null, 'Followers'), rows.length ? rows : h('div', { class: 'empty' }, c.leader ? 'No other account is connected in NinjaTrader.' : 'Choose the leader first.')));
+        kids.push(h('label', { class: 'ph-sw' }, h('input', { type: 'checkbox', checked: c.stops, disabled: !edit, onchange: (e: any) => put(c.leader, e.target.checked, picked) }),
+          h('span', null, h('b', null, 'Repeat the leader\'s stop orders on the followers'), h('small', null, 'Recommended. The followers then have their own stop at the exchange, so they stay protected if this computer or NinjaTrader goes down.'))));
+        const start = () => {
+          if (!c.leader || !c.followers.length) { toast('Choose the leader and at least one follower first.', 'error'); return; }
+          const open = n.accounts.find((a) => a.name === c.leader)?.positions.length;
+          confirmBox('Start copy trading', `Leader: ${c.leader}. Followers: ${c.followers.map((f) => `${f.name} ×${f.ratio}`).join(', ')}. From now on real orders are sent to the follower accounts by themselves, at market.` + (open ? ' The leader has an open position: the followers enter it right away.' : ''), 'Start copying').then((ok) => { if (ok) n.copyCmd('on'); });
+        };
+        const flat = () => confirmBox('Flatten everything', `This stops copying, cancels every working order and closes every position, at market, on ${[c.leader, ...c.followers.map((f) => f.name)].filter(Boolean).join(', ')}.`, 'Flatten everything').then((ok) => { if (ok) n.copyCmd('flat'); });
+        kids.push(h('div', { class: 'ct-btns' },
+          c.on ? (n.orders ? h('button', { class: 'btn primary', onclick: () => n.copyCmd('off') }, 'Stop copying') : null) : local ? h('button', { class: 'btn primary', onclick: start }, 'Start copying') : null,
+          n.orders && (c.leader || c.followers.length) ? h('button', { class: 'btn ct-flat', onclick: flat }, 'Flatten everything') : null));
+        if (!local) kids.push(h('div', { class: 'tg-hint' }, 'Copy trading is set up and started on the computer.' + (n.orders ? ' From here you can stop it or flatten everything.' : '')));
+      }
+      kids.push(h('div', { class: 'tg-hint' }, h('div', null, 'How it works: whenever the leader\'s position changes, each follower is brought to the same position (times its multiplier) with a market order, so a follower can fill a tick or so away from the leader. Take profit orders are not repeated: when the leader\'s take profit fills, the followers close at market.'),
+        h('div', null, 'It stops by itself, leaving everything as it is, if a follower rejects an order or an account disconnects, and it is always off when NinjaTrader starts. A stop is shown here' + (tgReady() ? ' and sent to your Telegram.' : '; set up Telegram alerts to get it on your phone too.')),
+        h('div', null, 'Check your prop firm\'s rules on copying between accounts before using it on funded accounts.')));
+      body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[]));
+    };
+    this.copyDraw = draw; draw();
+    dialog('Copy trading', body, [{ label: 'Close', primary: true }], { width: 520, onClose: () => { this.copyDraw = null; } });
+  }
+
+  // ------------------------------------------------------------------ phone access
+  /** On the phone: replace its charts with a copy of the computer's (active chart, indicators, drawings, templates). */
+  copyFromComputer() {
+    if (!this.feeds.ninja.connected) { toast('Not connected to your computer yet.', 'error'); return; }
+    confirmBox('Copy charts from computer', 'This replaces the charts, indicators and drawings on this phone with the ones on your computer. Nothing changes on the computer.', 'Copy').then((ok) => { if (ok) { this.wantLayout = 'asked'; this.feeds.ninja.askLayout(); } });
+  }
+  private importLayout(json: string) {
+    const why = this.wantLayout; this.wantLayout = '';
+    if (!PHONE || !why) return;
+    if (!json) { if (why === 'asked') toast('Open trade4free on the computer first; then try again.', 'error', 6000); return; }
+    try {
+      const d = JSON.parse(json), ws = d.ws as Workspace;
+      if (!ws || !Array.isArray(ws.charts) || !ws.charts.length) throw new Error('empty');
+      const one = ws.charts[Math.min(ws.active || 0, ws.charts.length - 1)];
+      const mine: Workspace = { ...ws, charts: [one], layout: '1', tree: undefined, max: false, active: 0, side: { open: false, tab: 'watch' }, trade: { ...ws.trade, open: false }, favBar: { ...ws.favBar, show: false }, feed: 'auto' };
+      this.frozen = true;
+      store.set('ws', mine); store.set('drawings', d.drawings || {}); if (d.tpl) store.set('tpl', d.tpl);
+      location.reload();
+    } catch { this.frozen = false; if (why === 'asked') toast('The charts from the computer could not be read.', 'error'); }
+  }
+  /** On the computer: switch phone access on, show the pairing code, allow or forbid trading from the phone. */
+  phoneDialog() {
+    const n = this.feeds.ninja, body = h('div', { class: 'dlg-text ph' });
+    let addr = '';
+    const tailscale = (ip: string) => { const p = ip.split('.').map(Number); return p[0] === 100 && p[1] >= 64 && p[1] <= 127; };
+    const draw = () => {
+      const r = n.remote;
+      if (!n.connected) { body.replaceChildren(h('p', null, 'NinjaTrader is not connected. Start it (with the trade4free add-on) and this window fills in by itself.')); return; }
+      if (!r || parseFloat(n.version || '0') < BRIDGE_PHONE) {
+        body.replaceChildren(h('p', null, `Phone access needs version ${BRIDGE_PHONE} of the NinjaTrader add-on${n.version ? ` (you have ${n.version})` : ''}.`),
+          h('ol', null, h('li', null, 'Double-click ', h('b', null, 'Install.cmd'), ' in the trade4free folder.'), h('li', null, 'In NinjaTrader open ', h('b', null, 'New → NinjaScript Editor'), ', click inside it and press ', h('b', null, 'F5'), '.'), h('li', null, 'Come back here; this window updates by itself.')));
+        return;
+      }
+      const sw = (label: string, on: boolean, fn: (v: boolean) => void, hint = '') => h('label', { class: 'ph-sw' }, h('input', { type: 'checkbox', checked: on, onchange: (e: any) => fn(e.target.checked) }), h('span', null, h('b', null, label), hint ? h('small', null, hint) : null));
+      const kids: (HTMLElement | null)[] = [sw('Phone access', r.on, (v) => n.setRemote(v ? 'on' : 'off'), r.on ? '' : 'Off: only this computer can reach trade4free. Switching it on, Windows may ask once whether NinjaTrader may accept connections. Choose Allow.')];
+      if (r.on) {
+        const tsOnly = r.tsOnly !== false;
+        kids.push(sw('Only through Tailscale', tsOnly, (v) => n.setRemote(v ? 'scope|ts' : 'scope|all'), tsOnly ? 'Recommended. The phone connects over your private, encrypted Tailscale network, from anywhere. Devices on the local network are refused.' : 'Off: any device on your home network that has the link can connect too, unencrypted.'));
+        const ips = [...r.ips].filter((ip) => !tsOnly || tailscale(ip)).sort((a, b) => +tailscale(b) - +tailscale(a));
+        if (!ips.includes(addr)) addr = ips[0] || '';
+        const link = addr ? `http://${addr}:${r.port}/#k=${r.key}` : '';
+        if (!link) kids.push(h('div', { class: 'ph-pair ph-need' }, tsOnly
+          ? h('div', null, h('b', null, 'Tailscale is not running on this computer yet.'), h('ol', null,
+            h('li', null, 'Install Tailscale on this computer (tailscale.com/download) and sign in.'),
+            h('li', null, 'Install the Tailscale app on your phone and sign in with the same account.'),
+            h('li', null, 'Press Refresh: the pairing code appears here.')),
+            h('button', { class: 'btn small', onclick: () => n.setRemote('status') }, 'Refresh'))
+          : h('div', null, 'This computer has no network address at the moment. Connect it to your Wi-Fi.')));
+        else {
+          const pick = ips.length > 1 ? h('select', { class: 'inp', onchange: (e: any) => { addr = e.target.value; draw(); } }, ips.map((ip) => h('option', { value: ip, selected: ip === addr }, ip + (tailscale(ip) ? '  ·  Tailscale: works from anywhere' : '  ·  home network: same Wi-Fi only')))) : h('div', { class: 'ph-one' }, addr + (tailscale(addr) ? '  ·  Tailscale: works from anywhere' : '  ·  home network: same Wi-Fi only'));
+          const send: HTMLButtonElement = h('button', { class: 'btn small', onclick: async () => { send.disabled = true; const err = await tgSend('Open trade4free on this phone:\n' + link); send.disabled = false; toast(err ? 'Telegram: ' + err : 'Link sent to your Telegram', err ? 'error' : 'info'); } }, 'Send to my Telegram');
+          kids.push(h('div', { class: 'ph-pair' },
+            h('div', { class: 'ph-qr', html: qrSvg(link, 190) }),
+            h('div', { class: 'ph-side' },
+              h('div', null, 'Scan this with your phone camera, or open the link there:'), pick,
+              h('code', { class: 'ph-link' }, link),
+              h('div', { class: 'ph-btns' }, h('button', { class: 'btn small', onclick: () => { navigator.clipboard?.writeText(link).then(() => toast('Link copied'), () => toast('Could not copy', 'error')); } }, 'Copy link'), tgReady() ? send : null),
+              h('div', { class: 'ph-count' + (r.phones ? ' on' : '') }, r.phones ? `${r.phones} phone${r.phones > 1 ? 's' : ''} connected` : 'No phone connected yet'))));
+          kids.push(sw('Allow trading from the phone', r.trade, (v) => {
+            if (!v) { n.setRemote('trade|off'); return; }
+            confirmBox('Trading from the phone', 'Anyone who has the pairing link can then place, change and cancel orders on your accounts. Only switch this on if the link stays on your own phone.', 'Allow trading').then((ok) => { if (ok) n.setRemote('trade|on'); else draw(); });
+          }, r.trade ? 'On: the phone can place, change and cancel orders.' : 'Off: the phone only shows charts, positions and orders.'));
+          kids.push(h('div', { class: 'ph-foot' }, h('button', { class: 'btn small', onclick: () => confirmBox('New pairing key', 'Every paired phone is disconnected and has to scan the new code.', 'Make new key').then((ok) => { if (ok) n.setRemote('newkey'); }) }, 'New pairing key'),
+            h('span', null, 'Lost the phone or shared the link by mistake? This locks it out.')));
+        }
+      }
+      kids.push(h('div', { class: 'tg-hint' }, 'Tailscale (free) has to be running and signed in to the same account on this computer and on the phone. The computer has to stay on with NinjaTrader and trade4free running. The link contains the key: treat it like a password.'));
+      body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[]));
+    };
+    this.phoneDraw = draw; draw();
+    dialog('trade4free on your phone', body, [{ label: 'Close', primary: true }], { width: 540, onClose: () => { this.phoneDraw = null; } });
+    n.setRemote('status');
+  }
+
   private tfMenu(anchor: HTMLElement) {
     const box = h('div', { class: 'tfmenu' });
     const close = popup(anchor, box);
@@ -493,10 +702,17 @@ export class App {
     const rail = h('div', { class: 'rail' }, ([['watch', 'list', 'Watchlist'], ['alerts', 'bell', 'Alerts'], ['objects', 'layers', 'Objects']] as const).map(([id, i, title]) =>
       h('button', { class: 'lbtn' + (open && tab === id ? ' on' : ''), title, html: icon(i, 20), onclick: () => { if (open && tab === id) this.ws.side.open = false; else { this.ws.side.open = true; this.ws.side.tab = id; } this.save(); this.refreshSide(); } })));
     this.side.classList.toggle('open', open);
-    this.side.style.width = open ? (this.ws.side.w || 300) + 'px' : '';
+    this.side.style.width = open && !this.small ? (this.ws.side.w || 300) + 'px' : '';
     if (!open) { this.side.replaceChildren(rail); return; }
     const body = h('div', { class: 'side-body' });
     if (tab === 'watch') this.buildWatch(body); else if (tab === 'alerts') this.buildAlerts(body); else this.buildObjects(body);
+    if (this.small) {
+      const go = (id: string) => { this.ws.side.tab = id; this.refreshSide(); this.refreshTop(); };
+      this.side.replaceChildren(h('div', { class: 'sheet-head' },
+        ...([['watch', 'Watchlist'], ['alerts', 'Alerts'], ['objects', 'Objects']] as const).map(([id, name]) => h('button', { class: 'tr-tab' + (tab === id ? ' on' : ''), onclick: () => go(id) }, name)),
+        h('div', { class: 'grow' }), h('button', { class: 'ibtn', title: 'Close', html: icon('x', 18), onclick: () => { this.ws.side.open = false; this.refreshSide(); this.refreshTop(); } })), body);
+      return;
+    }
     const grip = h('div', { class: 'grip-x', title: 'Drag to resize', onpointerdown: (e: PointerEvent) => { e.preventDefault(); const w0 = this.side.getBoundingClientRect().width, x0 = e.clientX; const mv = (ev: PointerEvent) => { this.ws.side.w = clamp(Math.round(w0 - (ev.clientX - x0)), 220, 640); this.side.style.width = this.ws.side.w + 'px'; }; const up = () => { removeEventListener('pointermove', mv); removeEventListener('pointerup', up); document.body.classList.remove('resizing'); this.save(); }; addEventListener('pointermove', mv); addEventListener('pointerup', up); document.body.classList.add('resizing'); } });
     this.side.replaceChildren(grip, body, rail);
   }
@@ -528,7 +744,9 @@ export class App {
     for (const sym of this.ws.watchlist) if (this.quotes.has(sym)) this.updateQuote(sym);
   }
   private buildAlerts(body: HTMLElement) {
-    body.append(h('div', { class: 'side-head' }, h('span', null, 'Alerts'), h('button', { class: 'ibtn', title: 'Add alert', html: icon('plus'), onclick: () => this.alertDialog() })));
+    body.append(h('div', { class: 'side-head' }, h('span', null, 'Alerts'), h('span', null,
+      h('button', { class: 'ibtn' + (tgReady() ? ' on' : ''), title: tgReady() ? 'Alerts are sent to your phone (Telegram). Click to change.' : 'Send alerts to your phone (Telegram)', html: icon('phone'), onclick: () => this.telegramDialog() }),
+      h('button', { class: 'ibtn', title: 'Add alert', html: icon('plus'), onclick: () => this.alertDialog() }))));
     if (!this.alerts.length) body.append(h('div', { class: 'empty' }, 'No alerts yet. Right-click the chart and choose “Add alert”.'));
     for (const a of this.alerts) body.append(h('div', { class: 'arow' + (a.active ? '' : ' off') },
       h('div', { class: 'a-main' }, h('b', null, `${rootOf(a.symbol)}  ${a.price}`), h('span', null, a.note || (a.active ? 'Crossing' : a.firedAt ? 'Triggered ' + new Date(a.firedAt).toLocaleTimeString() : 'Paused'))),
@@ -573,8 +791,47 @@ export class App {
       const msg = `${root} crossed ${a.price}` + (a.note ? `: ${a.note}` : '');
       toast('⏰ ' + msg, 'alert', 9000); beep();
       if ('Notification' in window && Notification.permission === 'granted') try { new Notification('trade4free alert', { body: msg }); } catch { /* unsupported */ }
+      this.phone('\u23f0 ' + msg);
     }
     if (fired) this.alertsChanged();
+  }
+
+  // ------------------------------------------------------------------ phone alerts (Telegram)
+  private phoneWarned = 0;
+  /** Copies an alert to the phone; a failure is reported at most once a minute. */
+  private phone(text: string) {
+    if (!tgReady()) return;
+    tgSend(text).then((err) => { if (err && Date.now() - this.phoneWarned > 60000) { this.phoneWarned = Date.now(); toast('Telegram alert not sent: ' + err, 'error', 8000); } });
+  }
+  telegramDialog() {
+    const c = tgCfg();
+    const token = h('input', { class: 'inp', type: 'password', value: c.token, placeholder: '123456789:AAH…', autocomplete: 'off', spellcheck: false });
+    const chat = h('input', { class: 'inp', value: c.chat, placeholder: 'filled in by “Find my chat”', spellcheck: false });
+    const on = h('input', { type: 'checkbox', checked: c.on });
+    const note = h('div', { class: 'tg-note' });
+    const say = (msg: string, kind: '' | 'ok' | 'bad' = '') => { note.textContent = msg; note.className = 'tg-note ' + kind; };
+    const cur = () => ({ token: token.value.trim(), chat: chat.value.trim(), on: on.checked });
+    const busy = async (btn: HTMLButtonElement, fn: () => Promise<void>) => { btn.disabled = true; say('Working…'); try { await fn(); } catch (e: any) { say(e?.message || 'Something went wrong.', 'bad'); } btn.disabled = false; };
+    const find: HTMLButtonElement = h('button', { class: 'btn small', onclick: () => busy(find, async () => {
+      const name = await tgBotName(token.value), found = await tgFindChat(token.value);
+      if (!found) return say(`Bot @${name} is fine, but nobody has written to it yet. Open it in Telegram, press Start, then press this again.`, 'bad');
+      chat.value = found.id; tgSave(cur()); say(`Found your chat with @${name} (${found.name}).`, 'ok');
+    }) }, 'Find my chat');
+    const test: HTMLButtonElement = h('button', { class: 'btn small', onclick: () => busy(test, async () => {
+      const err = await tgSend('\u2705 trade4free is connected. Your alerts will arrive here.', cur());
+      if (err) return say(err, 'bad');
+      tgSave(cur()); say('Test message sent. Check your phone.', 'ok');
+    }) }, 'Send test');
+    const body = h('div', { class: 'dlg-text tg' },
+      h('ol', null,
+        h('li', null, 'In Telegram, open a chat with ', h('b', null, '@BotFather'), ', send ', h('code', null, '/newbot'), ' and follow the two questions. It answers with a token.'),
+        h('li', null, 'Paste that token here:', token),
+        h('li', null, 'Open your new bot in Telegram and press ', h('b', null, 'Start'), '. Then: ', find),
+        h('li', null, 'Chat ID:', chat)),
+      h('label', { class: 'tg-on' }, on, 'Send alerts to Telegram'),
+      h('div', { class: 'tg-row' }, test, note),
+      h('div', { class: 'tg-hint' }, 'Price alerts and A+ setup alarms are copied to your phone. This computer does the watching, so trade4free has to stay open here. The token is stored only in this browser; anyone who has it can post as your bot, so do not share it.'));
+    dialog('Alerts on your phone (Telegram)', body, [{ label: 'Close' }, { label: 'Save', primary: true, onClick: () => { tgSave(cur()); if (this.ws.side.tab === 'alerts') this.refreshSide(); toast(tgReady() ? 'Telegram alerts are on' : 'Telegram alerts are off'); } }], { width: 470 });
   }
 
   // ------------------------------------------------------------------ symbol search

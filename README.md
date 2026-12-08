@@ -7,9 +7,12 @@ It runs on your own computer, shows the market data your NinjaTrader connection 
 - **Drawings:** 34 tools (trend lines, Fibonacci, channels, shapes, text, long/short position, volume profile and more), saved per symbol.
 - **Trading:** buy and sell from the chart, drag your stop loss and take profit before and after the order, see positions and orders as lines.
 - **Journal:** every trade is recorded by itself, with statistics, a calendar, and notes.
+- **Alerts:** price alerts and multi-timeframe setup alarms, with sound, and sent to your phone through Telegram if you like.
+- **On your phone:** your live charts with a touch layout, reached privately through Tailscale.
+- **Copy trading:** trade on one account and have your other accounts follow, with their own stop orders.
 - **Yours to shape:** colour themes, fully adjustable candles and lines, any chart layout you like, templates for everything.
 
-Everything stays on your computer. Nothing is sent to any server of ours, because there is none.
+Everything stays on your computer. Nothing is sent to any server of ours, because there is none. The only things that ever leave it are the ones you switch on yourself: alert messages to your own Telegram bot, and the charts to your own phone.
 
 > **Independent project.** trade4free is not affiliated with, endorsed by or supported by NinjaTrader, Tradovate, CME Group, any prop firm or any charting vendor. All product names belong to their owners. It is free software with no warranty: you use it, and trade with it, at your own risk.
 
@@ -76,6 +79,9 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 | Trade | **Trade** button. Choose the account, set quantity, stop loss and take profit, click Buy or Sell |
 | Move a stop or target | Drag its line on the chart. Click the × on a line to cancel or close |
 | See your trades and statistics | **Journal** button |
+| Get alerts on your phone | **Alerts** panel, phone icon (Telegram) |
+| Open the charts on your phone | Phone button (top right) |
+| Copy trades to your other accounts | Copy trading button (top right, three linked dots) |
 | Arrange several charts | Layout button (top right): presets, split, drag the borders, maximise with `Alt+Enter` |
 | Change colours and style | Cog button (top right): candles, lines, scales, themes |
 | Practise without risk | Choose the **Sim101** account, or use the simulated **Paper** account on demo data |
@@ -93,6 +99,34 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 ### The journal
 
 Every fill on your accounts is recorded automatically, also trades you place directly in NinjaTrader. The journal shows profit and loss, win rate, profit factor, drawdown, an equity curve, a calendar, results by session, hour, weekday and setup, and short plain-language findings about your trading. For each trade you can add a setup, mistakes, a rating and notes, and jump to it on the chart.
+
+### Alerts on your phone (Telegram)
+
+Open the **Alerts** panel and click the phone icon. It walks you through making your own Telegram bot (two minutes, free). After that, price alerts and A+ setup alarms are sent to your phone. The computer does the watching, so trade4free has to stay open there.
+
+### trade4free on your phone
+
+Click the **phone button** in the top bar, switch on **Phone access** and scan the code with your phone. The phone then shows your live charts with a touch layout: drag to scroll, pinch to zoom, hold a finger still for the crosshair, hold and let go for the chart menu. On first use it copies the charts, indicators and drawings from your computer.
+
+- Install [Tailscale](https://tailscale.com) (free) on the computer and on the phone and sign in to the same account on both. The phone then reaches trade4free from anywhere, over your own encrypted network.
+- By default only devices on your Tailscale network are accepted. Untick **Only through Tailscale** if you want to use the home Wi-Fi address instead.
+- The computer has to stay on, with NinjaTrader and trade4free running.
+- The phone is **view-only** unless you tick **Allow trading from the phone** on the computer.
+- The link contains a secret key. Treat it like a password; **New pairing key** locks out every phone that has the old one.
+- Needs version 1.5 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
+
+### Copy trading
+
+Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers** and give each a size multiplier (1 = same size, 2 = double, 0.5 = half), then press **Start copying**.
+
+- Whenever the leader's position changes, each follower is brought to the same position with a market order. A follower can fill a tick or so away from the leader.
+- The leader's stop orders are repeated on the followers, so each account has its own stop at the exchange. Take profit orders are not repeated: when the leader's take profit fills, the followers close at market.
+- A follower's own trades in a symbol the leader is not trading are left alone. In a symbol the leader trades, the follower is always corrected back to the leader's position.
+- It stops by itself, leaving every position and order as it is, if a follower rejects an order, an account disconnects, or one position needs correcting too often. You get a loud message (and a Telegram message, if that is set up).
+- It is always off when NinjaTrader starts. **Flatten everything** stops copying and closes every position on the leader and the followers.
+- The copying runs inside NinjaTrader, so it keeps working when the trade4free tab is closed.
+- Try it between Sim101 and a second simulation account first, and check your prop firm's rules on copying between accounts.
+- Needs version 1.6 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
 
 ### Your data and backups
 
@@ -123,6 +157,11 @@ Your settings and journal are kept, because they live in the browser, not in the
 | The page does not open | Check that the minimised "trade4free server" window is still open. Start the shortcut again |
 | Orders are refused with "only accepted from the trade4free app" | Open the app through the shortcut (address `localhost:5173`), not from another address |
 | The setup says NinjaTrader 8 was not found | Start NinjaTrader once so it creates its folder in Documents, then run `Install.cmd` again |
+| The phone shows "trade4free is not running on the computer" | Start trade4free on the computer with the desktop shortcut, then reload the page on the phone |
+| The phone cannot open the link | Tailscale has to be running and signed in to the same account on the computer and the phone. In the phone dialog, check that **Phone access** is on |
+| The phone or copy trading window asks for a newer add-on | Run `Install.cmd` again, then press F5 in NinjaTrader's NinjaScript Editor |
+| Copy trading stopped by itself | The red message says why (a rejected order, a lost connection). Check every account, fix the cause, then press **Start copying** again |
+| No Telegram message arrives | Open the Telegram dialog (Alerts panel, phone icon) and press **Send test**. The bot can only write to you after you have sent it a first message in Telegram |
 | Candles move slowly | A candle only changes when a trade happens. In quiet hours that can be once every few seconds |
 
 ---
@@ -130,7 +169,8 @@ Your settings and journal are kept, because they live in the browser, not in the
 ## Good to know
 
 - **Your data licence:** the market data comes from your own NinjaTrader connection and is for your own use. Do not use this to pass data on to other people.
-- **Prop firm rules:** orders are normal manual orders placed through NinjaTrader. Check that your firm allows third-party add-ons.
+- **Prop firm rules:** orders you place yourself are normal manual orders placed through NinjaTrader. Orders sent by copy trading are marked as automated, because they are. Check that your firm allows third-party add-ons and copying between accounts.
+- **Other browser tabs:** data and alarms keep running when trade4free is in a background tab. They stop if the computer sleeps or the tab is closed, so keep both awake while you rely on alerts.
 - **No advice, no warranty:** this is a tool, not financial advice. Trading futures can lose money. The software is provided as is; test on the simulator before you rely on it.
 - **Licence:** MIT, see [LICENSE](LICENSE). Free to use, change and share.
 - **Contracts roll by themselves:** a chart saved as `NQ` always loads the current front-month contract. Type a month (`NQ 03-27`) to pin one contract.
@@ -154,4 +194,4 @@ npm run dev      # development server with live reload on http://127.0.0.1:5173
 npm run build    # type-check and rebuild ./app  (commit the result)
 ```
 
-The bridge only listens on this computer, only accepts browser connections from `localhost`, and only accepts orders from port 5173. After changing `bridge/Trade4FreeBridge.cs`, run `Install.cmd` and recompile in NinjaTrader (F5).
+The bridge only listens on this computer, only accepts browser connections from `localhost`, and only accepts orders from port 5173. While phone access is switched on it also listens on the network: it relays the app's pages, accepts a device only with the pairing key (by default only from Tailscale addresses), and treats it as view-only unless trading from the phone is allowed. Phone access and copy trading settings can only be changed from the app on the computer itself. The copier (`T4FCopier`) is written against a small broker interface, so it can be run against simulated accounts. After changing `bridge/Trade4FreeBridge.cs`, run `Install.cmd` and recompile in NinjaTrader (F5).

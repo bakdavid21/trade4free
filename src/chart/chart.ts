@@ -142,6 +142,9 @@ export class Chart {
   extT: number | null = null;
   private mouse = { x: -1, y: -1, in: false };
   private drag: any = null;
+  // touch: fingers on the chart, the long-press timer, and a crosshair left standing after a long press
+  private touches = new Map<number, { x: number; y: number }>();
+  private hold: any = 0; private pinned = false; private lastTouch = 0;
   private dirty = false; private legendKey = ''; private volMax = 0; private from = 0; private to = -1;
   private ro_: ResizeObserver;
   private moreAsked = 0;
@@ -161,7 +164,7 @@ export class Chart {
     o.addEventListener('pointermove', (e) => this.onMove(e));
     o.addEventListener('pointerup', (e) => this.onUp(e));
     o.addEventListener('pointercancel', (e) => this.onUp(e));
-    o.addEventListener('pointerleave', () => { this.mouse.in = false; this.cb.onCrosshair?.(null); this.renderOver(); this.updateLegend(); });
+    o.addEventListener('pointerleave', () => { if (this.pinned) return; this.mouse.in = false; this.cb.onCrosshair?.(null); this.renderOver(); this.updateLegend(); });
     o.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     o.addEventListener('dblclick', (e) => this.onDbl(e));
     o.addEventListener('contextmenu', (e) => this.onCtx(e));
@@ -896,6 +899,13 @@ export class Chart {
     if (e.button !== 0) return;
     const { x, y } = this.pos(e), H = this.cssH - this.timeH;
     this.over.setPointerCapture(e.pointerId);
+    if (e.pointerType === 'touch') {
+      this.lastTouch = Date.now(); clearTimeout(this.hold);
+      if (e.isPrimary) this.touches.clear();
+      if (this.pinned) { this.pinned = false; this.mouse.in = false; this.cb.onCrosshair?.(null); this.renderOver(); this.updateLegend(); }
+      this.touches.set(e.pointerId, { x, y });
+      if (this.touches.size >= 2) { this.startPinch(); return; }
+    }
     if (!this.bars.length) return;
     if (y >= H) { this.drag = { k: 'time', x0: x, bs0: this.bs }; return; }
     for (let i = 1; i < this.panes.length; i++) if (Math.abs(y - this.panes[i].top) < 4) { this.drag = { k: 'div', i, y0: y, a: this.panes[i - 1].h, b: this.panes[i].h }; return; }
@@ -933,12 +943,43 @@ export class Chart {
     this.select(null);
     this.drag = { k: 'pan', x0: x, y0: y, ro: this.ro, pane, lo: pane.lo, hi: pane.hi };
     this.over.style.cursor = 'grabbing';
+    if (e.pointerType === 'touch') {
+      // Holding a finger still turns the drag into a crosshair; letting go without moving opens the chart menu.
+      const d = this.drag;
+      this.hold = setTimeout(() => {
+        if (this.drag !== d || d.far) return;
+        d.k = 'cross'; this.pinned = true; this.mouse = { x: d.x0, y: d.y0, in: true };
+        try { navigator.vibrate?.(12); } catch { /* not supported */ }
+        this.cb.onCrosshair?.(this.tOfI(Math.round(this.iOf(d.x0)))); this.renderOver(); this.updateLegend();
+      }, 420);
+    }
+  }
+
+  /** Second finger down: zoom the time axis around the point between the fingers, and pan with them. */
+  private startPinch() {
+    clearTimeout(this.hold);
+    const k = this.drag?.k;
+    if ((k && k !== 'pan' && k !== 'cross') || this.draft) return; // a drawing is being placed or moved
+    const [a, b] = [...this.touches.values()];
+    this.pinned = false; this.mouse.in = false;
+    this.drag = { k: 'pinch', dist: Math.max(24, Math.hypot(a.x - b.x, a.y - b.y)), bs0: this.bs, mx: (a.x + b.x) / 2 };
+    this.cb.onCrosshair?.(null); this.renderOver(); this.updateLegend();
+  }
+  private pinch() {
+    const d = this.drag, pts = [...this.touches.values()]; if (pts.length < 2) return;
+    const [a, b] = pts, mx = (a.x + b.x) / 2, dist = Math.max(24, Math.hypot(a.x - b.x, a.y - b.y));
+    this.ro -= (mx - d.mx) / this.bs; d.mx = mx;
+    this.zoom((d.bs0 * dist) / d.dist / this.bs, Math.min(mx, this.W));
   }
 
   private onMove(e: PointerEvent) {
-    const { x, y } = this.pos(e); this.mouse = { x, y, in: true };
+    const { x, y } = this.pos(e), touch = e.pointerType === 'touch';
+    if (touch && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, { x, y });
     const d = this.drag;
-    if (d) {
+    if (d && d.k === 'pinch') { this.pinch(); return; }
+    this.mouse = { x, y, in: !(touch && d && d.k === 'pan') };
+    if (d && (d.k === 'pan' || d.k === 'cross') && !d.far && Math.hypot(x - d.x0, y - d.y0) > 8) d.far = true;
+    if (d && d.k !== 'cross') {
       if (d.k === 'pan') {
         this.ro = d.ro - (x - d.x0) / this.bs;
         const sc = this.scale(d.pane.id);
@@ -994,10 +1035,28 @@ export class Chart {
   }
 
   private onUp(e: PointerEvent) {
+    clearTimeout(this.hold);
+    this.touches.delete(e.pointerId);
+    if (this.drag && this.drag.k === 'pinch') {
+      try { this.over.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
+      const rest = [...this.touches.values()][0];
+      if (rest) { const pane = this.paneAt(rest.y) || this.main; this.drag = { k: 'pan', x0: rest.x, y0: rest.y, ro: this.ro, pane, lo: pane.lo, hi: pane.hi, far: true }; }
+      else { this.drag = null; this.cb.onChange?.('view'); }
+      return;
+    }
     const d = this.drag; this.drag = null;
     try { this.over.releasePointerCapture(e.pointerId); } catch { /* not captured */ }
     if (!d) return;
     const { x, y } = this.pos(e);
+    if (d.k === 'cross') {
+      this.over.style.cursor = '';
+      if (!d.far) {
+        this.pinned = false; this.mouse.in = false; this.cb.onCrosshair?.(null); this.renderOver(); this.updateLegend();
+        const m = this.main, hit = this.hitDrawing(x, y); if (hit) this.select(hit);
+        this.cb.onContext?.(e, { price: this.pOf(m, clamp(y, m.top, m.top + m.h)), time: this.tOfI(Math.round(this.iOf(x))), drawing: hit, onAxis: x >= this.W });
+      }
+      return;
+    }
     if (d.k === 'brush') { this.finishDraft(); }
     else if (d.k === 'place' && this.draft && Math.hypot(x - d.x0, y - d.y0) > 8) {
       const def = toolDef(this.draft.type)!;
@@ -1037,6 +1096,7 @@ export class Chart {
 
   private onCtx(e: MouseEvent) {
     e.preventDefault();
+    if (Date.now() - this.lastTouch < 1500) return; // touch: the long press is handled in onDown / onUp
     this.cb.onActivate?.();
     if (this.draft || this.tool !== 'cursor') { this.cancel(); return; }
     const { x, y } = this.pos(e), m = this.main;

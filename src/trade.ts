@@ -40,6 +40,13 @@ export class TradeUI {
     return list.find((a) => a.name === this.cfg.account) || list.find((a) => a.name === 'Sim101' || a.name === 'Paper');
   }
   private get symbol() { const c = this.app.cell; return c?.info?.symbol || ''; }
+  /** 'leader' or 'follower' while copy trading is running and the chosen account takes part in it. */
+  private get copyRole(): '' | 'leader' | 'follower' {
+    const c = this.app.feeds.ninja.copy, a = this.account;
+    if (!c || !c.on || !a || this.broker.id === 'paper') return '';
+    return a.name === c.leader ? 'leader' : c.followers.some((f) => f.name === a.name) ? 'follower' : '';
+  }
+  private get sig() { const b = this.broker; return b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole; }
   private last(): number { const b = this.app.cell?.chart.all; return b && b.length ? b[b.length - 1].c : NaN; }
   private fmt(v: number, tick: number) { return fmtNum(v, decimalsFor(tick)); }
 
@@ -55,7 +62,7 @@ export class TradeUI {
     this.el.classList.toggle('hidden', !this.cfg.open);
     if (!this.cfg.open) return;
     const cfg = this.cfg, b = this.broker, acct = this.account, save = () => { this.app.save(); this.app.renderAll(); this.reveal(); };
-    this.names = b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol;
+    this.names = this.sig;
     this.el.style.height = '';
     if (!b.ready || !b.accounts.length) {
       this.el.replaceChildren(h('div', { class: 'tr-msg' }, h('b', null, 'Trading is not available yet. '),
@@ -68,6 +75,8 @@ export class TradeUI {
     if (!this.price || !isFinite(this.price)) this.price = this.last();
     const priceInp = h('input', { class: 'inp mini tr-price' + (cfg.type === 'market' ? ' hidden' : ''), type: 'number', step: tick, value: isFinite(this.price) ? +this.price.toFixed(8) : '', title: 'Order price (or drag the preview line on the chart)', oninput: (e: any) => { this.price = +e.target.value; this.app.renderAll(); } });
     const paper = b.id === 'paper';
+    const viewOnly = !paper && !this.app.feeds.ninja.orders;
+    this.el.classList.toggle('view-only', viewOnly);
     this.el.style.height = (cfg.h || 178) + 'px';
     const grip = h('div', { class: 'grip-y', title: 'Drag to resize', onpointerdown: (e: PointerEvent) => {
       e.preventDefault(); const h0 = this.el.getBoundingClientRect().height, y0 = e.clientY;
@@ -80,6 +89,8 @@ export class TradeUI {
         h('select', { class: 'inp mini tr-acct' + (paper ? ' paper' : ''), title: 'Trading account', onchange: (e: any) => { cfg.account = e.target.value; save(); this.update(); } },
           b.accounts.map((a) => h('option', { value: a.name, selected: a === acct }, a.name + (paper ? ' (simulated)' : a.connected ? '' : ' (offline)')))),
         h('b', { class: 'tr-sym' }, this.symbol || '—'),
+        viewOnly ? h('span', { class: 'tr-view', title: 'Trading from the phone is switched off. It can be switched on in trade4free on the computer (Phone button).' }, 'View only') : null,
+        this.copyRole ? h('span', { class: 'tr-view tr-copy ' + this.copyRole, title: this.copyRole === 'leader' ? 'Copy trading is on: every position you take on this account is copied to the follower accounts.' : 'Copy trading is on and this account follows the leader. Orders you place here in a symbol the leader trades are corrected back to the leader\'s position.', onclick: () => this.app.copyDialog() }, this.copyRole === 'leader' ? 'Copy leader' : 'Copy follower') : null,
         h('label', null, 'Qty', num(cfg.qty, 'Contracts', 1, (n) => (cfg.qty = n))),
         h('select', { class: 'inp mini', title: 'Order type', onchange: (e: any) => { cfg.type = e.target.value; save(); if (cfg.type !== 'market') { this.price = this.last(); priceInp.value = String(this.price); } priceInp.classList.toggle('hidden', cfg.type === 'market'); this.app.renderAll(); this.reveal(); } },
           (['market', 'limit', 'stop'] as const).map((t) => h('option', { value: t, selected: cfg.type === t }, t[0].toUpperCase() + t.slice(1)))),
@@ -101,7 +112,7 @@ export class TradeUI {
   /** Refreshes numbers, tables and chart lines without touching the ticket inputs. */
   update() {
     if (!this.cfg.open) return;
-    const b = this.broker, key = b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol;
+    const b = this.broker, key = this.sig;
     if (key !== this.names) { this.build(); return; }
     const a = this.account; if (!a) return;
     const cls = (v: number) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
