@@ -5,7 +5,7 @@ import { INDICATORS, IndicatorInstance, SOURCES, indicatorDef, indicatorTitle, n
 import { smtAuto, smtSymbol } from './chart/ict';
 import type { Bar } from './types';
 import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
-import { TIMEZONES, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
+import { TIMEZONES, beat, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
 import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem } from './ui/dom';
 import { icon } from './ui/icons';
 import { TradeUI, TradeCfg, defaultTrade } from './trade';
@@ -132,7 +132,8 @@ class Cell {
     if (this.app.feeds.mode === 'ninja' && !this.app.feeds.ninja.connected) { c.clear('Waiting for NinjaTrader bridge…'); }
     else c.clear(`Loading ${this.cfg.symbol} ${tfLabel(tf)}…`);
     this.sub = feed.subscribe(this.cfg.symbol, tf, {
-      onHistory: (bars, info) => { if (gen !== this.gen) return; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf); this.app.onInfo(this); },
+      // History arrives again after a reconnect: refresh the candles, keep the view where it was.
+      onHistory: (bars, info) => { if (gen !== this.gen) return; const again = this.info?.symbol === info.symbol; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf, again); this.app.onInfo(this); },
       onBar: (b, isNew) => { if (gen !== this.gen) return; c.updateBar(b, isNew); if (this.info) this.app.checkAlerts(this.info.symbol, b.c); },
       onError: (msg) => { if (gen === this.gen) c.clear(msg); },
     });
@@ -196,7 +197,14 @@ export class App {
     root.append(h('div', { class: 'app' }, this.top, h('div', { class: 'mid' }, this.left, (this.centerEl = h('div', { class: 'center' }, this.grid, this.replayBar, this.trade.el, this.favEl)), this.side), this.bottom));
     this.buildCells(); this.refreshTop(); this.refreshLeft(); this.refreshSide(); this.refreshBottom(); this.resubQuotes(); this.trade.build(); this.applyUi();
     document.addEventListener('keydown', (e) => this.onKey(e));
-    setInterval(() => this.tick(), 1000);
+    beat(() => this.tick(), 1000);
+    // Ask the browser not to freeze this tab in the background while it is watching the market.
+    try { (navigator as any).locks?.request('trade4free-live', () => new Promise(() => {})); } catch { /* unsupported */ }
+    // Sound and desktop notifications need one click on the page before the browser allows them.
+    document.addEventListener('pointerdown', () => {
+      primeAudio();
+      if (this.scanner.watching.length && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+    });
     this.scanner = new SetupScanner(this, (a, symbol, tf, tick) => {
       const p = (v: number) => fmtNum(v, decimalsFor(tick)), side = a.short ? 'SHORT' : 'LONG', where = `${symbol} ${tfLabel(tf)}`, demo = this.feeds.isDemo ? ' (demo data)' : '';
       const msg = a.stage === 'forming'
@@ -336,13 +344,13 @@ export class App {
     const s = c.cfg.settings, tfk = c.cfg.tf, f = this.feeds;
     const btn = (iconName: string, title: string, onClick: (e: MouseEvent) => void, label = '', cls = '') => h('button', { class: 'tbtn ' + cls, title, onclick: onClick }, ic(iconName), label ? h('span', null, label) : null);
     const tfs = this.ws.favTfs.includes(tfk) ? this.ws.favTfs : [...this.ws.favTfs, tfk];
-    const state = f.mode === 'demo' ? 'demo' : f.ninja.connected ? (f.ninja.online || !f.ninja.conns ? 'live' : 'wait') : f.mode === 'ninja' ? 'wait' : 'demo';
+    const state = f.mode === 'demo' ? 'demo' : f.ninja.connected ? (f.ninja.online || !f.ninja.conns ? 'live' : 'wait') : f.mode === 'ninja' || f.ninja.holding ? 'wait' : 'demo';
     const typeBtn: HTMLElement = btn('candles', 'Chart type', () => menu(typeBtn, CHART_TYPES.map(([id, name]) => ({ label: name, checked: s.chartType === id, onClick: () => this.applySettings({ chartType: id }) }))), CHART_TYPES.find((t) => t[0] === s.chartType)![1]);
     const tfMore: HTMLElement = h('button', { class: 'tbtn narrow', title: 'All timeframes', onclick: () => this.tfMenu(tfMore) }, ic('caret', 14));
     const tplBtn: HTMLElement = btn('template', 'Templates', () => this.templatesMenu(tplBtn), 'Templates');
     const layBtn: HTMLElement = btn('layout', 'Layout and sync', () => this.layoutMenu(layBtn));
     const camBtn: HTMLElement = btn('camera', 'Screenshot', () => menu(camBtn, [{ label: 'Download image', icon: 'download', hint: 'Alt+S', onClick: () => this.screenshot(false) }, { label: 'Copy image', icon: 'copy', onClick: () => this.screenshot(true) }, { label: 'Export chart data (CSV)', icon: 'list', onClick: () => this.exportCsv() }]));
-    const feedBtn: HTMLElement = h('button', { class: 'feed ' + state, title: 'Data source', onclick: () => this.feedMenu(feedBtn) }, h('i'), state === 'live' ? 'NinjaTrader' : state === 'wait' ? (f.ninja.connected ? 'NinjaTrader: not logged in' : 'Waiting for NinjaTrader') : 'Demo data');
+    const feedBtn: HTMLElement = h('button', { class: 'feed ' + state, title: 'Data source', onclick: () => this.feedMenu(feedBtn) }, h('i'), state === 'live' ? 'NinjaTrader' : state === 'wait' ? (f.ninja.connected ? 'NinjaTrader: not logged in' : f.ninja.holding ? 'Reconnecting to NinjaTrader…' : 'Waiting for NinjaTrader') : 'Demo data');
     this.top.replaceChildren(
       h('div', { class: 'logo', title: 'trade4free' }, h('span', { class: 'logo-mark', html: '<svg viewBox="0 0 32 32" width="22" height="22"><path d="M9 22V12M16 25V8M23 19v-9" stroke="currentColor" stroke-width="3.400" stroke-linecap="round" fill="none"/></svg>' }), h('b', null, 'trade', h('em', null, '4'), 'free')),
       h('button', { class: 'tbtn sym', title: 'Change symbol (just start typing)', onclick: () => this.symbolSearch() }, ic('search', 16), h('span', null, c.info?.symbol || c.cfg.symbol)),
@@ -1066,6 +1074,7 @@ export class App {
 }
 
 let audio: AudioContext | null = null;
+function primeAudio() { try { audio = audio || new AudioContext(); if (audio.state === 'suspended') audio.resume(); } catch { /* no audio */ } }
 function beep() {
   try {
     audio = audio || new AudioContext();

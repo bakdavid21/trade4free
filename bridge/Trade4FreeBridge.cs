@@ -25,7 +25,7 @@ namespace NinjaTrader.NinjaScript.AddOns
     public class Trade4FreeBridge : AddOnBase
     {
         public const int Port = 47800;
-        public const string Version = "1.3";
+        public const string Version = "1.4";
         /// <summary>Orders are only accepted from the trade4free page served on this local port.</summary>
         public const int AppPort = 5173;
         private static readonly object startLock = new object();
@@ -186,6 +186,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 
         public void FlushTick()
         {
+            if (Client.Slow) return; // keeps accumulating until the client catches up
             double p, hi, lo; long v; DateTime t;
             lock (tickLock)
             {
@@ -208,7 +209,7 @@ namespace NinjaTrader.NinjaScript.AddOns
                     LastSend = Environment.TickCount;
                     Dirty = false;
                 }
-                else if (unchecked(Environment.TickCount - LastSend) >= 100)
+                else if (!Client.Slow && unchecked(Environment.TickCount - LastSend) >= 100)
                 {
                     Client.SendBar(this, e.BarsSeries, e.MaxIndex);
                     LastSend = Environment.TickCount;
@@ -428,6 +429,10 @@ namespace NinjaTrader.NinjaScript.AddOns
         }
 
         public void Send(string json) { Enqueue(Frame(0x81, Encoding.UTF8.GetBytes(json))); }
+
+        /// <summary>The client is not reading (a browser tab asleep in the background). Price updates that the next one
+        /// replaces anyway are skipped meanwhile, so the backlog stays small and the connection is not dropped.</summary>
+        public bool Slow { get { return queue.Count > 1500; } }
 
         private void WriteLoop()
         {
@@ -907,7 +912,7 @@ namespace NinjaTrader.NinjaScript.AddOns
             foreach (T4FSub sub in s)
             {
                 if (sub.Ready && !sub.Dead) sub.FlushTick();
-                if (!sub.Dirty || !sub.Ready || sub.Dead) continue;
+                if (!sub.Dirty || !sub.Ready || sub.Dead || Slow) continue;
                 BarsRequest r = sub.Request;
                 if (r == null || r.Bars == null) continue;
                 sub.Dirty = false;

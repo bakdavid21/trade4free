@@ -1,4 +1,5 @@
 import { Bar, SymbolInfo, Timeframe, tfMs } from '../types';
+import { beat } from '../util';
 
 export interface SubHandlers {
   onHistory(bars: Bar[], info: SymbolInfo): void;
@@ -190,8 +191,13 @@ export class NinjaFeed implements Feed, Broker {
   private nextId = 1;
   private searches = new Map<number, (r: SymbolInfo[]) => void>();
   private qsubs = new Map<string, Set<(q: Quote) => void>>();
-  private timer: any;
   private enabled = false;
+  private beating = false;
+  private retryAt = 0;
+  private tries = 0;
+  private lostAt = 0;
+  /** A live connection dropped a moment ago and is being restored: keep the charts on NinjaTrader meanwhile. */
+  get holding() { return this.enabled && !this.connected && Date.now() - this.lostAt < 20000; }
   // --- trading
   canTrade = false;
   conns: TConn[] = [];
@@ -233,16 +239,19 @@ export class NinjaFeed implements Feed, Broker {
   flatten(account: string, symbol: string) { this.send(`flatten|${account.replace(/\|/g, '')}|${symbol}`); }
   cancelAll(account: string, symbol: string) { this.send(`cancelall|${account.replace(/\|/g, '')}|${symbol}`); }
 
-  start() { if (this.enabled) return; this.enabled = true; this.connect(); }
-  stop() { this.enabled = false; clearTimeout(this.timer); this.ws?.close(); }
+  start() {
+    if (this.enabled) return; this.enabled = true; this.connect();
+    if (!this.beating) { this.beating = true; beat(() => { if (this.enabled && !this.ws && Date.now() >= this.retryAt) this.connect(); }, 500); }
+  }
+  stop() { this.enabled = false; this.lostAt = 0; this.ws?.close(); }
 
   private connect() {
     if (!this.enabled) return;
     let ws: WebSocket;
-    try { ws = new WebSocket(BRIDGE_URL); } catch { this.timer = setTimeout(() => this.connect(), 3000); return; }
+    try { ws = new WebSocket(BRIDGE_URL); } catch { this.retryAt = Date.now() + 3000; return; }
     this.ws = ws;
     ws.onopen = () => {
-      this.connected = true;
+      this.connected = true; this.tries = 0;
       for (const s of this.subs.values()) this.sendSub(s);
       for (const sym of this.qsubs.keys()) this.send(`quote|${sym}`);
       this.send('trade|on');
@@ -255,9 +264,10 @@ export class NinjaFeed implements Feed, Broker {
       this.canTrade = false; this.conns = []; this.accounts = [];
       for (const r of this.acks.values()) r('The connection to NinjaTrader was lost. Check the Orders tab in NinjaTrader.');
       this.acks.clear();
+      if (was) this.lostAt = Date.now();
+      this.retryAt = Date.now() + (this.tries++ ? 3000 : 700);
       if (was) this.onChange();
       if (was) this.onStatus();
-      this.timer = setTimeout(() => this.connect(), 5000);
     };
     ws.onerror = () => { /* onclose follows */ };
     ws.onmessage = (ev) => { try { this.handle(JSON.parse(ev.data)); } catch (e) { console.warn('bridge message', e); } };
@@ -385,12 +395,13 @@ export class FeedManager {
     this.mode = mode;
     this.last = this.active;
     this.ninja.onStatus = () => this.check();
+    beat(() => { if (this.active !== this.last) this.check(); }, 1000);
     if (mode !== 'demo') this.ninja.start();
   }
   get active(): Feed {
     if (this.mode === 'demo') return this.demo;
     if (this.mode === 'ninja') return this.ninja;
-    return this.ninja.connected ? this.ninja : this.demo;
+    return this.ninja.connected || this.ninja.holding ? this.ninja : this.demo;
   }
   get isDemo() { return this.active.id === 'demo'; }
   setMode(m: FeedMode) {

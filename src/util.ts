@@ -16,6 +16,24 @@ export function debounce<T extends (...a: any[]) => void>(fn: T, ms: number): T 
   return ((...a: any[]) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms); }) as T;
 }
 
+/**
+ * Interval that keeps its pace in a background tab. Browsers slow a hidden page's own timers down (to once a minute
+ * after a few minutes), which would make alarms late; a worker's timer is left alone.
+ */
+const beats: { fn: () => void; ms: number; next: number }[] = [];
+let beatOn = false;
+export function beat(fn: () => void, ms: number) {
+  beats.push({ fn, ms, next: Date.now() + ms });
+  if (beatOn) return;
+  beatOn = true;
+  const run = () => { const now = Date.now(); for (const b of beats) if (now >= b.next) { b.next = now + b.ms; try { b.fn(); } catch (e) { console.warn('beat', e); } } };
+  let plain = false; const fallback = () => { if (!plain) { plain = true; setInterval(run, 250); } };
+  try {
+    const w = new Worker(URL.createObjectURL(new Blob(['setInterval(function(){postMessage(0)},250)'], { type: 'text/javascript' })));
+    w.onmessage = run; w.onerror = fallback;
+  } catch { fallback(); }
+}
+
 // ---------- colours ----------
 export function parseColor(c: string): [number, number, number, number] {
   if (!c) return [0, 0, 0, 1];

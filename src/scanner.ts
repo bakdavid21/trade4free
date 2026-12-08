@@ -3,6 +3,7 @@ import type { App } from './app';
 import type { Feed, Subscription } from './data/feeds';
 import { Bar, Timeframe, parseTf, tfKey, tfLabel, tfMs } from './types';
 import { IctAlert, scanIct, smtSymbol } from './chart/ict';
+import { beat } from './util';
 
 interface Stream {
   key: string; symbol: string; name: string; tf: Timeframe; step: number; feed: Feed; auxSym: string;
@@ -13,7 +14,7 @@ export class SetupScanner {
   private streams = new Map<string, Stream>();
   private fired = new Set<string>();
   constructor(private app: App, private onAlert: (a: IctAlert, symbol: string, tf: Timeframe, tick: number) => void) {
-    setInterval(() => { try { this.sync(); this.run(); } catch (e) { console.warn('scanner', e); } }, 2000);
+    beat(() => { this.sync(); this.run(); }, 1000);
   }
   /** What is being watched right now, for display. */
   get watching(): string[] { return [...this.streams.values()].map((s) => `${s.symbol} ${tfLabel(s.tf)}`); }
