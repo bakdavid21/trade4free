@@ -13,6 +13,8 @@ export interface DView {
   iOfT(t: number): number; xOfI(i: number): number;
   fmtP(p: number): string; fmtT(t: number): string;
   text: string; bg: string; font: string; fontSize: number;
+  /** Candles of another symbol on this chart's timeframe (null until they are loaded). */
+  aux?(symbol: string): Bar[] | null;
 }
 export interface Field { key: string; label: string; type: 'color' | 'width' | 'dash' | 'bool' | 'number' | 'text' | 'textarea' | 'select' | 'levels' | 'section'; options?: (string | [any, string])[]; min?: number; max?: number; step?: number }
 export interface FibLevel { v: number; color: string; on: boolean }

@@ -256,3 +256,6 @@ body.compact .top { height: 36px; } body.compact .tbtn { height: 26px; padding: 
 .fav-grip { display: inline-grid; place-items: center; width: 18px; height: 30px; color: var(--muted); cursor: grab; flex: none; touch-action: none; } .fav-grip:hover { color: var(--text); } body.resizing .fav-grip { cursor: grabbing; }
 .fav-grip svg { fill: currentColor; stroke: none; }
 .fav-star { display: inline-grid; place-items: center; width: 22px; height: 22px; color: var(--muted); opacity: 0.45; margin-left: 8px; border-radius: 4px; } .fav-star:hover { opacity: 1; background: var(--panel3); } .fav-star.on { color: var(--accent); opacity: 1; } .fav-star.on svg { fill: currentColor; }
+
+/* symbol picker inside forms */
+.f-sym { display: flex; align-items: center; gap: 4px; justify-content: flex-end; }

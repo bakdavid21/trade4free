@@ -3,7 +3,7 @@ import { tradingDay, uid } from '../util';
 import { ICT_INPUTS, renderIct } from './ict';
 import type { DView } from './drawings';
 
-export interface InputDef { key: string; label: string; type: 'int' | 'float' | 'source' | 'bool' | 'select' | 'text' | 'color' | 'time' | 'section'; def: any; min?: number; max?: number; step?: number; options?: string[] }
+export interface InputDef { key: string; label: string; type: 'int' | 'float' | 'source' | 'bool' | 'select' | 'text' | 'color' | 'time' | 'section' | 'symbol'; def: any; min?: number; max?: number; step?: number; options?: string[] }
 export interface PlotDef { key: string; label: string; type: 'line' | 'hist' | 'columns' | 'dots' | 'step'; color: string; width?: number; dash?: number; palette?: string[] }
 export interface FillDef { key: string; label: string; a: string; b: string; color: string; color2?: string }
 export interface PlotStyle { color: string; width: number; dash: number; visible: boolean; palette?: string[] }
@@ -256,13 +256,31 @@ export const INDICATORS: IndicatorDef[] = [
     },
   },
   {
+    id: 'daymid', name: 'Daily Candle 50% (Midpoint)', short: 'Day 50%', cat: 'Levels', overlay: true,
+    inputs: [{ key: 'anchor', label: 'Candle', type: 'select', def: 'Session', options: ['Session', 'Week', 'Month'] }],
+    plots: [{ key: 'mid', label: '50% of the candle', type: 'step', color: C.yellow, width: 1.5 }, { key: 'prev', label: '50% of the previous candle', type: 'step', color: C.gray, dash: 1 }],
+    calc: (b, i) => {
+      // The line sits at the middle of each day's whole range (high + low) / 2; today's moves while the day makes new highs or lows.
+      const n = b.length, mid = nan(n), prev = nan(n);
+      let key = NaN, hi = -Infinity, lo = Infinity, start = 0, pm = NaN;
+      const close = (end: number) => { const m = (hi + lo) / 2; for (let k = start; k < end; k++) { mid[k] = m; prev[k] = pm; } pm = m; };
+      for (let k = 0; k < n; k++) {
+        const kk = anchorKey(b[k].t, i.anchor);
+        if (kk !== key) { if (!isNaN(key)) close(k); key = kk; hi = -Infinity; lo = Infinity; start = k; }
+        hi = Math.max(hi, b[k].h); lo = Math.min(lo, b[k].l);
+      }
+      if (n) close(n);
+      return { mid, prev };
+    },
+  },
+  {
     id: 'vpvr', name: 'Volume Profile Visible Range', short: 'VPVR', cat: 'Volume', overlay: true, custom: true,
     inputs: [{ key: 'rows', label: 'Rows', type: 'int', def: 60, min: 5, max: 400 }, { key: 'width', label: 'Width (% of chart)', type: 'int', def: 28, min: 5, max: 90 }, { key: 'va', label: 'Value area %', type: 'int', def: 70, min: 10, max: 100 }, { key: 'right', label: 'Place on right', type: 'bool', def: true }],
     plots: [{ key: 'up', label: 'Up volume', type: 'hist', color: 'rgba(46,189,133,0.42)' }, { key: 'dn', label: 'Down volume', type: 'hist', color: 'rgba(246,70,93,0.42)' }, { key: 'poc', label: 'Point of control', type: 'line', color: C.yellow, width: 1.5 }],
     calc: () => ({}),
   },
   {
-    id: 'ict', name: 'Liquidity Levels, Killzones & FVG', short: 'Liquidity / Killzones / FVG', cat: 'Levels', overlay: true, custom: true,
+    id: 'ict', name: 'Liquidity Levels, Killzones, FVG & SMT', short: 'Liquidity / Killzones / FVG / SMT', cat: 'Levels', overlay: true, custom: true,
     inputs: ICT_INPUTS, plots: [], calc: () => ({}), render: renderIct,
   },
   // ---------------- separate panes ----------------

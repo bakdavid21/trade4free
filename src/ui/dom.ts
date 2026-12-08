@@ -163,7 +163,7 @@ export function colorButton(value: string, onChange: (c: string) => void, title 
 }
 
 // ------------------------------------------------------------------ forms
-export interface FormField { key: string; label: string; type: string; options?: (string | [any, string])[]; min?: number; max?: number; step?: number; hint?: string }
+export interface FormField { key: string; label: string; type: string; options?: (string | [any, string])[]; min?: number; max?: number; step?: number; hint?: string; /** 'symbol' fields: opens a picker and reports the choice; `auto` is shown while nothing is chosen. */ pick?: (done: (v: string) => void) => void; auto?: string }
 const DASH_OPTS: [number, string][] = [[0, 'Solid'], [1, 'Dashed'], [2, 'Dotted']];
 
 export function form(fields: FormField[], values: Record<string, any>, onChange: (key: string, value: any) => void): HTMLElement {
@@ -184,6 +184,13 @@ export function form(fields: FormField[], values: Record<string, any>, onChange:
         ctl = h('select', { class: 'inp', onchange: (e: any) => { const o = (f.options || [])[e.target.selectedIndex]; set(f.key, Array.isArray(o) ? o[0] : o); } }, (f.options || []).map((o) => { const val = Array.isArray(o) ? o[0] : o, lab = Array.isArray(o) ? o[1] : o; return h('option', { selected: val === v }, lab); })); break;
       case 'textarea': ctl = h('textarea', { class: 'inp', rows: 3, value: v ?? '', oninput: (e: any) => set(f.key, e.target.value) }); break;
       case 'time': ctl = h('input', { class: 'inp num', type: 'time', value: v ?? '00:00', onchange: (e: any) => set(f.key, e.target.value || '00:00') }); break;
+      case 'symbol': {
+        const label = h('span'), clear: HTMLElement = h('button', { class: 'ibtn', title: 'Back to automatic', html: icon('x', 14), onclick: () => { set(f.key, ''); show(); } });
+        const show = () => { const cur = values[f.key]; label.textContent = cur || (f.auto ? `Auto (${f.auto})` : 'Choose…'); clear.classList.toggle('hidden', !cur); };
+        show();
+        ctl = h('div', { class: 'f-sym' }, h('button', { class: 'btn small', title: 'Choose the symbol to compare with', onclick: () => f.pick?.((s) => { set(f.key, s); show(); }) }, label), clear);
+        break;
+      }
       case 'levels': ctl = levelsEditor(v || [], () => set(f.key, values[f.key])); root.append(h('div', { class: 'f-section wide' }, f.label), h('div', { class: 'wide' }, ctl)); continue;
       default: ctl = h('input', { class: 'inp', value: v ?? '', oninput: (e: any) => set(f.key, e.target.value) });
     }

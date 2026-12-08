@@ -1,4 +1,4 @@
-// Liquidity levels, killzone boxes and fair value gaps (FVG / IFVG).
+// Liquidity levels, killzone boxes, fair value gaps (FVG / IFVG) and SMT divergences against a second symbol.
 import { Bar } from '../types';
 import { setAlpha, tradingDay, tzOffset } from '../util';
 import type { DView } from './drawings';
@@ -7,7 +7,25 @@ import type { IndicatorInstance, InputDef } from './indicators';
 interface Level { price: number; idx: number; from: number; side: 1 | -1; label: string; swept: number }
 interface Box { name: string; color: string; a: number; z: number; hi: number; lo: number; open: boolean }
 interface Gap { top: number; bot: number; start: number; bull: boolean; inv: number; dead: number }
-interface Data { levels: Level[]; boxes: Box[]; fvg: Gap[]; ifvg: Gap[] }
+interface Smt { a: number; b: number; pa: number; pb: number; bull: boolean }
+interface Data { levels: Level[]; boxes: Box[]; fvg: Gap[]; ifvg: Gap[]; smt: Smt[] }
+
+/** Markets that normally move together: the usual partner for an SMT comparison. */
+const SMT_PAIRS: Record<string, string> = {
+  NQ: 'ES', ES: 'NQ', MNQ: 'MES', MES: 'MNQ', YM: 'ES', MYM: 'MES', RTY: 'ES', M2K: 'MES',
+  GC: 'SI', SI: 'GC', MGC: 'SIL', SIL: 'MGC', HG: 'GC', PL: 'GC', CL: 'BZ', BZ: 'CL', MCL: 'BZ', RB: 'CL', HO: 'CL',
+  '6E': '6B', '6B': '6E', '6A': '6N', '6N': '6A', '6J': '6S', '6S': '6J', '6C': '6A', M6E: 'M6B', M6B: 'M6E',
+  ZN: 'ZB', ZB: 'ZN', ZF: 'ZN', ZT: 'ZF', BTC: 'ETH', ETH: 'BTC', MBT: 'MET', MET: 'MBT', FDAX: 'FESX', FESX: 'FDAX',
+};
+const root = (s: string) => String(s || '').trim().split(' ')[0].toUpperCase();
+/** The partner symbol picked automatically for a chart symbol ('' when there is no obvious one). */
+export function smtAuto(symbol: string): string { return SMT_PAIRS[root(symbol)] || ''; }
+/** The symbol an indicator instance compares with, or '' when SMT is off or would compare a market with itself. */
+export function smtSymbol(inputs: Record<string, any>, symbol: string): string {
+  if (!inputs || !inputs.smt) return '';
+  const s = String(inputs.smtSym || '').trim().toUpperCase() || smtAuto(symbol);
+  return s && root(s) !== root(symbol) ? s : '';
+}
 
 const ZONES: [string, string, string, string][] = [['ASIA', '20:00', '00:00', '#2f6bff'], ['LONDON', '02:00', '05:00', '#ff9800'], ['NYAM', '09:30', '11:00', '#12a089'], ['NYL', '12:00', '13:00', '#fdd835'], ['NYPM', '14:00', '16:00', '#9c27b0']];
 
@@ -48,13 +66,59 @@ export const ICT_INPUTS: InputDef[] = [
   { key: 'bear', label: 'Bearish colour', type: 'color', def: 'rgba(246,70,93,0.20)' },
   { key: 'bull', label: 'Bullish colour', type: 'color', def: 'rgba(46,189,133,0.20)' },
   { key: 'inv', label: 'IFVG colour', type: 'color', def: 'rgba(160,168,184,0.22)' },
+  { key: '_s4', label: 'SMT divergence', type: 'section', def: null },
+  { key: 'smt', label: 'Show SMT divergences', type: 'bool', def: true },
+  { key: 'smtSym', label: 'Compare with', type: 'symbol', def: '' },
+  { key: 'smtInv', label: 'The two move in opposite directions (inverse)', type: 'bool', def: false },
+  { key: 'smtLen', label: 'Swing strength (bars each side)', type: 'int', def: 3, min: 1, max: 30 },
+  { key: 'smtDist', label: 'Max bars between the two swings', type: 'int', def: 80, min: 3, max: 2000 },
+  { key: 'smtMax', label: 'Max SMT to show', type: 'int', def: 6, min: 0, max: 100 },
+  { key: 'smtHide', label: 'Hide once price closes through it', type: 'bool', def: false },
+  { key: 'smtLabel', label: 'Show labels', type: 'bool', def: true },
+  { key: 'smtBear', label: 'Bearish SMT colour', type: 'color', def: '#f6465d' },
+  { key: 'smtBull', label: 'Bullish SMT colour', type: 'color', def: '#2ebd85' },
+  { key: 'smtW', label: 'Line width', type: 'int', def: 2, min: 1, max: 6 },
 ];
 
 const mins = (s: string) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim()); return m ? (+m[1] % 24) * 60 + +m[2] : 0; };
 const cache = new WeakMap<object, Data>();
 const parseAlpha = (c: string) => { const m = /rgba?\([^)]*,\s*([\d.]+)\s*\)$/.exec(c); return m && c.startsWith('rgba') ? +m[1] : 1; };
 
-function compute(bars: Bar[], i: any, step: number): Data {
+/**
+ * SMT divergence: two markets that normally move together disagree at a swing.
+ * Bearish: one makes a higher high while the other makes a lower high. Bullish: one makes a lower low while the other makes a higher low.
+ * Swings are taken on the chart symbol from closed candles; the other symbol is read at the same candles (one candle of tolerance).
+ */
+function computeSmt(bars: Bar[], aux: Bar[], i: any): Smt[] {
+  const n = bars.length, N0 = Math.max(0, n - 6000), L = Math.max(1, i.smtLen | 0), last = n - 2, res: Smt[] = [];
+  const ah = new Float64Array(n).fill(NaN), al = new Float64Array(n).fill(NaN);
+  let k = 0;
+  for (let x = N0; x < n; x++) {
+    const t = bars[x].t; while (k < aux.length && aux[k].t < t) k++;
+    if (k < aux.length && aux[k].t === t) { ah[x] = i.smtInv ? -aux[k].l : aux[k].h; al[x] = i.smtInv ? -aux[k].h : aux[k].l; }
+  }
+  const near = (a: Float64Array, x: number, hi: boolean) => { let r = a[x]; if (r !== r) return NaN; for (const y of [x - 1, x + 1]) { const q = a[y]; if (q === q && (hi ? q > r : q < r)) r = q; } return r; };
+  let ph = -1, pl = -1;
+  for (let x = N0 + L; x + L <= last; x++) {
+    let isH = true, isL = true; const b = bars[x];
+    for (let j = 1; j <= L && (isH || isL); j++) {
+      if (bars[x - j].h >= b.h || bars[x + j].h > b.h) isH = false;
+      if (bars[x - j].l <= b.l || bars[x + j].l < b.l) isL = false;
+    }
+    if (isH) {
+      if (ph >= 0 && x - ph <= i.smtDist) { const m = b.h - bars[ph].h, q = near(ah, x, true) - near(ah, ph, true); if (m * q < 0) res.push({ a: ph, b: x, pa: bars[ph].h, pb: b.h, bull: false }); }
+      ph = x;
+    }
+    if (isL) {
+      if (pl >= 0 && x - pl <= i.smtDist) { const m = b.l - bars[pl].l, q = near(al, x, false) - near(al, pl, false); if (m * q < 0) res.push({ a: pl, b: x, pa: bars[pl].l, pb: b.l, bull: true }); }
+      pl = x;
+    }
+  }
+  if (!i.smtHide) return res;
+  return res.filter((s) => { const lim = s.bull ? Math.min(s.pa, s.pb) : Math.max(s.pa, s.pb); for (let x = s.b + 1; x <= last; x++) if (s.bull ? bars[x].c < lim : bars[x].c > lim) return false; return true; });
+}
+
+function compute(bars: Bar[], i: any, step: number, aux: Bar[] | null): Data {
   const n = bars.length, N0 = Math.max(0, n - 6000), levels: Level[] = [], boxes: Box[] = [];
   const loc = (t: number) => t + tzOffset(t, i.tz);
   const buckets = (key: (t: number) => number, keep: number, label: (age: number, hi: boolean) => string) => {
@@ -125,14 +189,18 @@ function compute(bars: Bar[], i: any, step: number): Data {
     for (const g of open) { if (g.dead >= 0) continue; if (g.inv < 0) fvg.push(g); else ifvg.push(g); }
     ifvg.sort((a, b) => a.inv - b.inv);
   }
-  return { levels, boxes, fvg, ifvg };
+  return { levels, boxes, fvg, ifvg, smt: aux && aux.length ? computeSmt(bars, aux, i) : [] };
 }
 
 export function renderIct(v: DView, inst: IndicatorInstance, from: number, to: number, step: number) {
   const out = inst._out as object, i = inst.inputs, bars = v.bars, n = bars.length, ctx = v.ctx;
   if (!out || !n) return;
   let d = cache.get(out);
-  if (!d) { d = compute(bars, i, step); cache.set(out, d); }
+  if (!d) {
+    // SMT needs candles that line up in time, so it is skipped on tick, range and volume charts.
+    const sym = v.tf.unit === 'tick' || v.tf.unit === 'range' || v.tf.unit === 'volume' ? '' : smtSymbol(i, v.info.symbol);
+    d = compute(bars, i, step, sym && v.aux ? v.aux(sym) : null); cache.set(out, d);
+  }
   const last = bars[n - 1].c, tick = v.info.tickSize || 0.01;
   ctx.font = `${v.fontSize}px ${v.font}`;
 
@@ -156,6 +224,20 @@ export function renderIct(v: DView, inst: IndicatorInstance, from: number, to: n
   };
   if (i.maxFvg > 0) for (const g of d.fvg.slice(-i.maxFvg)) gap(g, g.start, g.bull ? i.bull : i.bear);
   if (i.maxIfvg > 0) for (const g of d.ifvg.slice(-i.maxIfvg)) gap(g, g.inv, i.inv);
+
+  // SMT divergences
+  if (i.smt && i.smtMax > 0 && d.smt.length) {
+    const name = 'SMT ' + root(smtSymbol(i, v.info.symbol));
+    ctx.lineWidth = i.smtW; ctx.setLineDash([]); ctx.lineCap = 'round';
+    for (const s of d.smt.slice(-i.smtMax)) {
+      if (s.b < from - 1 || s.a > to + 1) continue;
+      const col = s.bull ? i.smtBull : i.smtBear, x0 = v.xOfI(s.a), x1 = v.xOfI(s.b), y0 = v.y(s.pa), y1 = v.y(s.pb);
+      ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.fillStyle = col; for (const [x, y] of [[x0, y0], [x1, y1]]) { ctx.beginPath(); ctx.arc(x, y, i.smtW + 1, 0, 7); ctx.fill(); }
+      if (i.smtLabel) { ctx.textAlign = 'center'; ctx.textBaseline = s.bull ? 'top' : 'bottom'; ctx.fillText(name, (x0 + x1) / 2, (s.bull ? Math.max(y0, y1) : Math.min(y0, y1)) + (s.bull ? 6 : -6)); }
+    }
+    ctx.lineCap = 'butt'; ctx.lineWidth = 1;
+  }
 
   // liquidity levels
   if (!i.liq) return;

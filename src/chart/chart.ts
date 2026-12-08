@@ -109,6 +109,8 @@ export interface ChartCallbacks {
   getAlerts?(): Alert[];
   getToolDefaults?(tool: string): Record<string, any> | undefined;
   isDemo?(): boolean;
+  /** Candles of a second symbol on this chart's timeframe, for indicators that compare two markets. */
+  getAuxBars?(symbol: string): Bar[] | null;
 }
 
 interface Pane { id: string; top: number; h: number; lo: number; hi: number; log: boolean; inst?: IndicatorInstance }
@@ -259,6 +261,7 @@ export class Chart {
       x: (t) => this.xOf(this.iOfT(t)), y: (p) => this.yOf(m, p), tOf: (x) => this.tOfI(this.iOf(x)), pOf: (y) => this.pOf(m, y),
       iOfT: (t) => this.iOfT(t), xOfI: (i) => this.xOf(i), fmtP: (p) => this.fmtP(p), fmtT: (t) => this.fmtT(t),
       text: this.s.text, bg: this.s.bg, font: this.font, fontSize: this.s.fontSize,
+      aux: (sym) => this.cb.getAuxBars?.(sym) ?? null,
     };
   }
 
@@ -341,6 +344,8 @@ export class Chart {
       inst._ver = this.dataVer;
     }
   }
+  /** Comparison data arrived or gained a candle: indicators that use it are recalculated. */
+  auxChanged() { this.dataVer++; this.render(); }
   invalidate(inst?: IndicatorInstance) { if (inst) inst._ver = -1; else for (const i of this.indicators) i._ver = -1; this.legendKey = ''; this.render(); }
 
   private heikin(): Bar[] {

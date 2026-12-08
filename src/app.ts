@@ -2,6 +2,8 @@ import { Alert, SymbolInfo, Timeframe, parseTf, tfFromKey, tfKey, tfLabel, tfLon
 import { FeedManager, FeedMode, Subscription, BRIDGE_URL } from './data/feeds';
 import { Chart, ChartSettings, CHART_TYPES, DARK, LIGHT, THEMES, FONTS } from './chart/chart';
 import { INDICATORS, IndicatorInstance, SOURCES, indicatorDef, indicatorTitle, newIndicator, repairIndicator } from './chart/indicators';
+import { smtAuto, smtSymbol } from './chart/ict';
+import type { Bar } from './types';
 import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
 import { TIMEZONES, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
 import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem } from './ui/dom';
@@ -68,6 +70,8 @@ function defaultWs(): Workspace {
 
 class Cell {
   el: HTMLElement; chart: Chart; sub: Subscription | null = null; info: SymbolInfo | null = null; private loadingMore = false; private gen = 0;
+  /** Second symbols loaded for indicators that compare two markets (SMT), keyed by symbol. */
+  private aux = new Map<string, { sub: Subscription | null; bars: Bar[] }>();
   constructor(public app: App, public cfg: ChartCfg, public idx: number) {
     this.el = h('div', { class: 'cell' });
     cfg.settings = { ...clone(DARK), ...cfg.settings };
@@ -97,12 +101,30 @@ class Cell {
       getTradeLines: () => app.trade.lines(this.info?.symbol, this === app.cell),
       onTradeLineMove: (k, price) => app.trade.moveLine(k, price),
       onTradeLineClose: (k) => app.trade.closeLine(k),
+      getAuxBars: (sym) => this.auxBars(sym),
     };
   }
+  /** Candles of a comparison symbol on this chart's timeframe; starts loading them on first use. */
+  private auxBars(sym: string): Bar[] | null {
+    const have = this.aux.get(sym);
+    if (have) return have.bars.length ? have.bars : null;
+    const main = this.info?.symbol || this.cfg.symbol, wanted = new Set(this.cfg.indicators.map((i) => (i.type === 'ict' ? smtSymbol(i.inputs, main) : '')));
+    for (const [k, o] of this.aux) if (!wanted.has(k)) { o.sub?.unsubscribe(); this.aux.delete(k); }
+    const gen = this.gen, c = this.chart, o: { sub: Subscription | null; bars: Bar[] } = { sub: null, bars: [] };
+    this.aux.set(sym, o);
+    const changed = () => setTimeout(() => { if (gen === this.gen && this.aux.get(sym) === o) c.auxChanged(); }, 0);
+    o.sub = this.app.feeds.active.subscribe(sym, this.tf, {
+      onHistory: (bars) => { if (gen !== this.gen) return; o.bars = bars.slice(); changed(); },
+      onBar: (b) => { if (gen !== this.gen) return; const n = o.bars.length; if (n && o.bars[n - 1].t === b.t) o.bars[n - 1] = b; else if (!n || b.t > o.bars[n - 1].t) { o.bars.push(b); changed(); } },
+      onError: () => {},
+    });
+    return null;
+  }
+  private dropAux() { for (const o of this.aux.values()) o.sub?.unsubscribe(); this.aux.clear(); }
   get tf(): Timeframe { return tfFromKey(this.cfg.tf); }
   get key(): string { return rootOf(this.info?.symbol || this.cfg.symbol); }
   load() {
-    this.sub?.unsubscribe(); this.sub = null; this.info = null;
+    this.sub?.unsubscribe(); this.sub = null; this.info = null; this.dropAux();
     const gen = ++this.gen, tf = this.tf, c = this.chart, feed = this.app.feeds.active;
     c.drawings = this.app.drawingsFor(this.cfg.symbol);
     c.tf = tf; c.info = { ...c.info, symbol: this.cfg.symbol, description: '', exchange: '' };
@@ -129,7 +151,7 @@ class Cell {
     const pad = Math.max((t1 - t0) * 1.5, c.step * 40);
     c.setRange(t0 - pad, t1 + pad);
   }
-  destroy() { this.gen++; this.sub?.unsubscribe(); this.chart.destroy(); this.el.remove(); }
+  destroy() { this.gen++; this.dropAux(); this.sub?.unsubscribe(); this.chart.destroy(); this.el.remove(); }
 }
 
 export class App {
@@ -588,7 +610,8 @@ export class App {
     const def = indicatorDef(inst.type)!, backup = pure(inst);
     const apply = () => { cell.chart.invalidate(inst); this.save(); };
     const build = () => {
-      const fields: FormField[] = def.inputs.map((i) => ({ key: i.key, label: i.label, type: i.type === 'source' ? 'select' : i.type, options: i.type === 'source' ? SOURCES : i.options, min: i.min, max: i.max, step: i.step }));
+      const fields: FormField[] = def.inputs.map((i) => ({ key: i.key, label: i.label, type: i.type === 'source' ? 'select' : i.type, options: i.type === 'source' ? SOURCES : i.options, min: i.min, max: i.max, step: i.step,
+        ...(i.type === 'symbol' ? { auto: smtAuto(cell.key), pick: (done: (v: string) => void) => this.symbolSearch('', done) } : {}) }));
       const body = h('div', { class: 'tabs-body' });
       if (fields.length) body.append(h('div', { class: 'f-section' }, 'Inputs'), form(fields, inst.inputs, apply));
       const style = h('div', { class: 'style-rows' });
