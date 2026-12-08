@@ -438,6 +438,7 @@ export function repairIndicator(inst: IndicatorInstance): boolean {
   if (!def) return false;
   const fresh = newIndicator(inst.type)!;
   inst.inputs = { ...fresh.inputs, ...inst.inputs };
+  if (inst.type === 'ict' && inst.inputs.chkTfs === '1m, 3m, 5m, 15m') inst.inputs.chkTfs = fresh.inputs.chkTfs; // the first default, before 2m was added
   inst.styles = { ...fresh.styles, ...inst.styles };
   inst.fills = { ...fresh.fills, ...(inst.fills || {}) };
   if (!inst.levels) inst.levels = fresh.levels;

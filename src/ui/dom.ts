@@ -120,9 +120,10 @@ export function confirmBox(title: string, text: string, okLabel = 'OK'): Promise
 }
 
 let toastBox: HTMLElement | null = null;
-export function toast(msg: string, kind: 'info' | 'alert' | 'error' = 'info', ms = 3500) {
+export function toast(msg: string, kind: 'info' | 'alert' | 'error' = 'info', ms = 3500, onClick?: () => void) {
   if (!toastBox) { toastBox = h('div', { class: 'toasts' }); document.body.append(toastBox); }
   const t = h('div', { class: 'toast ' + kind }, msg);
+  if (onClick) { t.style.cursor = 'pointer'; t.addEventListener('click', () => { onClick(); t.remove(); }); }
   toastBox.append(t);
   setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 300); }, ms);
 }

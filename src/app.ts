@@ -10,6 +10,7 @@ import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorB
 import { icon } from './ui/icons';
 import { TradeUI, TradeCfg, defaultTrade } from './trade';
 import { Journal } from './journal';
+import { SetupScanner } from './scanner';
 
 interface ChartCfg { symbol: string; tf: string; settings: ChartSettings; indicators: IndicatorInstance[]; paneWeights: Record<string, number> }
 interface Workspace {
@@ -162,6 +163,7 @@ export class App {
   private undo: any[] = []; private redo: any[] = [];
   private top = h('div', { class: 'top' }); private left = h('div', { class: 'left' }); private grid = h('div', { class: 'grid' });
   private side = h('div', { class: 'side' }); private bottom = h('div', { class: 'bottom' }); private replayBar = h('div', { class: 'replay hidden' });
+  scanner!: SetupScanner;
   private dtb: HTMLElement | null = null; private favEl = h('div', { class: 'favbar hidden' }); private centerEl!: HTMLElement; private clockEl = h('span', { class: 'clock' });
   private quotes = new Map<string, { last: number; prev: number; tick: number; un: () => void }>();
   private replayTimer: any = null; private replaySpeed = 2; private clip: Drawing | null = null;
@@ -195,6 +197,15 @@ export class App {
     this.buildCells(); this.refreshTop(); this.refreshLeft(); this.refreshSide(); this.refreshBottom(); this.resubQuotes(); this.trade.build(); this.applyUi();
     document.addEventListener('keydown', (e) => this.onKey(e));
     setInterval(() => this.tick(), 1000);
+    this.scanner = new SetupScanner(this, (a, symbol, tf, tick) => {
+      const p = (v: number) => fmtNum(v, decimalsFor(tick)), side = a.short ? 'SHORT' : 'LONG', where = `${symbol} ${tfLabel(tf)}`, demo = this.feeds.isDemo ? ' (demo data)' : '';
+      const msg = a.stage === 'forming'
+        ? `A+ ${side} may trigger on ${where}${demo}: ${a.score}/8 after the ${a.label} sweep, if this candle closes near ${p(a.entry)}. Stop ${p(a.stop)}.`
+        : `A+ ${side} entry on ${where}${demo}: ${a.score}/8 after the ${a.label} sweep. Entry ${p(a.entry)}, stop ${p(a.stop)}, target ${p(a.target)}.`;
+      toast('\u2605 ' + msg + ' Click to open that timeframe.', 'alert', 20000, () => { const c = this.cells.find((x) => rootOf(x.cfg.symbol) === rootOf(symbol)) || this.cell; this.activate(c.idx); this.setTf(tf, c); });
+      beep(); if (a.stage === 'confirmed') setTimeout(beep, 450);
+      if ('Notification' in window && Notification.permission === 'granted') try { new Notification('trade4free: A+ ' + side + ' ' + where, { body: msg }); } catch { /* unsupported */ }
+    });
     window.addEventListener('beforeunload', () => { store.set('ws', pure(this.ws)); store.set('drawings', pure(this.dstore)); });
   }
 
