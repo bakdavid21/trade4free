@@ -77,7 +77,7 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 | Add an indicator | **Indicators** button, or press `/` |
 | Draw | Pick a tool on the left. Double-click a drawing to change how it looks |
 | Trade | **Trade** button. Choose the account, set quantity, stop loss and take profit, click Buy or Sell |
-| Move a stop or target | Drag its line on the chart. Click the × on a line to cancel or close |
+| Move a stop or target | Drag its line on the chart. Click the × on a line to cancel or close. Opening the trading panel puts a stop loss and take profit preview on the chart straight away, ready to drag; nothing is sent until you click Buy or Sell |
 | See your trades and statistics | **Journal** button |
 | Get alerts on your phone | **Alerts** panel, phone icon (Telegram) |
 | Open the charts on your phone | Phone button (top right) |
@@ -117,7 +117,7 @@ Click the **phone button** in the top bar, switch on **Phone access** and scan t
 
 ### Copy trading
 
-Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers** and set the **contracts** for each account, then press **Start copying**. Sizes work like a trading group: with the leader on 1 and a follower on 3, the follower holds three contracts for every one the leader holds; trade 2 on the leader and the follower holds 6.
+Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers**, then press **Start copying**. Each follower trades exactly what you trade on the leader. To make one trade bigger, raise its **size ×**: 2 means double the leader's size, 3 triple.
 
 - Whenever the leader's position changes, each follower is brought to the same position with a market order. A follower can fill a tick or so away from the leader.
 - The leader's stop orders are repeated on the followers, so each account has its own stop at the exchange. Take profit orders are not repeated: when the leader's take profit fills, the followers close at market.
@@ -126,7 +126,6 @@ Click the **copy trading button** in the top bar (three linked dots). Choose the
 - It is always off when NinjaTrader starts. **Flatten everything** stops copying and closes every position on the leader and the followers.
 - The copying runs inside NinjaTrader, so it keeps working when the trade4free tab is closed.
 - Try it between Sim101 and a second simulation account first, and check your prop firm's rules on copying between accounts.
-- If the leader's contracts are set to more than 1 (say leader 2, follower 1), leader sizes that are not a multiple of that are rounded to whole contracts, never below 1.
 - Needs version 1.7 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
 
 ### Your data and backups

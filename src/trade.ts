@@ -50,7 +50,21 @@ export class TradeUI {
   private last(): number { const b = this.app.cell?.chart.all; return b && b.length ? b[b.length - 1].c : NaN; }
   private fmt(v: number, tick: number) { return fmtNum(v, decimalsFor(tick)); }
 
-  toggle() { this.cfg.open = !this.cfg.open; this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
+  private needPreset = false;
+  /** Opening the panel with no stop loss and take profit set: put both a sensible distance away (1 and 2 times the recent
+   *  average bar size), so their lines are on the chart straight away and can be dragged. Nothing is sent until Buy/Sell. */
+  private preset(): boolean {
+    const cfg = this.cfg, c = this.app.cell, tick = c?.info?.tickSize, bars = c?.chart.all;
+    if (cfg.sl > 0 || cfg.tp > 0) { this.needPreset = false; return false; }
+    if (!tick || !bars || bars.length < 5) return false; // chart still loading: tried again when it has data
+    const n = Math.min(30, bars.length);
+    let sum = 0;
+    for (let i = bars.length - n; i < bars.length; i++) sum += bars[i].h - bars[i].l;
+    const sl = Math.max(4, Math.round(sum / n / tick));
+    cfg.sl = sl; cfg.tp = sl * 2; this.needPreset = false;
+    return true;
+  }
+  toggle() { this.cfg.open = !this.cfg.open; this.needPreset = this.cfg.open; if (this.cfg.open) this.preset(); this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
   /** Makes sure the order preview, positions and orders are inside the visible price range (the scale no longer re-fits by itself). */
   reveal() {
     if (!this.cfg.open) return;
@@ -112,6 +126,7 @@ export class TradeUI {
   /** Refreshes numbers, tables and chart lines without touching the ticket inputs. */
   update() {
     if (!this.cfg.open) return;
+    if (this.needPreset && this.preset()) { this.app.save(); this.build(); return; }
     const b = this.broker, key = this.sig;
     if (key !== this.names) { this.build(); return; }
     const a = this.account; if (!a) return;
