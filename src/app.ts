@@ -371,9 +371,9 @@ export class App {
     const btn = (iconName: string, title: string, onClick: (e: MouseEvent) => void, label = '', cls = '') => h('button', { class: 'tbtn ' + cls, title, onclick: onClick }, ic(iconName), label ? h('span', null, label) : null);
     const tfs = this.ws.favTfs.includes(tfk) ? this.ws.favTfs : [...this.ws.favTfs, tfk];
     const state = f.mode === 'demo' ? 'demo' : f.ninja.connected ? (f.ninja.online || !f.ninja.conns ? 'live' : 'wait') : f.mode === 'ninja' || f.ninja.holding ? 'wait' : 'demo';
-    const typeBtn: HTMLElement = btn('candles', 'Chart type', () => menu(typeBtn, CHART_TYPES.map(([id, name]) => ({ label: name, checked: s.chartType === id, onClick: () => this.applySettings({ chartType: id }) }))), CHART_TYPES.find((t) => t[0] === s.chartType)![1]);
+    const typeBtn: HTMLElement = btn('candles', 'Chart type', () => menu(typeBtn, CHART_TYPES.map(([id, name]) => ({ label: name, checked: s.chartType === id, onClick: () => this.applySettings({ chartType: id }) }))), CHART_TYPES.find((t) => t[0] === s.chartType)![1], 'opt');
     const tfMore: HTMLElement = h('button', { class: 'tbtn narrow', title: 'All timeframes', onclick: () => this.tfMenu(tfMore) }, ic('caret', 14));
-    const tplBtn: HTMLElement = btn('template', 'Templates', () => this.templatesMenu(tplBtn), 'Templates');
+    const tplBtn: HTMLElement = btn('template', 'Templates', () => this.templatesMenu(tplBtn), 'Templates', 'opt');
     const layBtn: HTMLElement = btn('layout', 'Layout and sync', () => this.layoutMenu(layBtn));
     const camBtn: HTMLElement = btn('camera', 'Screenshot', () => menu(camBtn, [{ label: 'Download image', icon: 'download', hint: 'Alt+S', onClick: () => this.screenshot(false) }, { label: 'Copy image', icon: 'copy', onClick: () => this.screenshot(true) }, { label: 'Export chart data (CSV)', icon: 'list', onClick: () => this.exportCsv() }]));
     if (this.small) { this.phoneTop(c, state); return; }
@@ -384,16 +384,16 @@ export class App {
       h('div', { class: 'sep' }),
       h('div', { class: 'tfs' }, tfs.map((k) => h('button', { class: 'tbtn tf' + (k === tfk ? ' on' : ''), title: tfLong(tfFromKey(k)), onclick: () => this.setTf(tfFromKey(k)) }, tfLabel(tfFromKey(k)))), tfMore),
       h('div', { class: 'sep' }), typeBtn,
-      btn('fx', 'Indicators ( / )', () => this.indicatorsDialog(), 'Indicators'), tplBtn,
-      btn('bell', 'Add alert (Alt+A)', () => this.alertDialog(), 'Alert'),
-      btn('replay', 'Bar replay', () => this.toggleReplay(), 'Replay', c.chart.replayOn || c.chart.replayPicking ? 'on' : ''),
+      btn('fx', 'Indicators ( / )', () => this.indicatorsDialog(), 'Indicators', 'opt2'), tplBtn,
+      btn('bell', 'Add alert (Alt+A)', () => this.alertDialog(), 'Alert', 'opt'),
+      btn('replay', 'Bar replay', () => this.toggleReplay(), 'Replay', 'opt' + (c.chart.replayOn || c.chart.replayPicking ? ' on' : '')),
       btn('trade', 'Trading panel: order entry, positions and orders', () => this.trade.toggle(), 'Trade', this.ws.trade.open ? 'on' : ''),
-      btn('journal', 'Trade journal: every trade recorded, with statistics and notes', () => this.journal.toggle(), 'Journal'),
+      btn('copytrade', f.ninja.copy?.on ? 'Copy trading is ON: your trades on the leader account are repeated on the followers. Click to stop or change.' : "Copy trading: repeat one account's trades on your other accounts", () => this.copyDialog(), f.ninja.copy?.on ? 'Copying' : 'Copy', f.ninja.copy?.on ? 'on copy-on' : ''),
+      btn('journal', 'Trade journal: every trade recorded, with statistics and notes', () => this.journal.toggle(), 'Journal', 'opt2'),
       h('div', { class: 'sep' }),
       btn('undo', 'Undo (Ctrl+Z)', () => this.doUndo(), '', this.undo.length ? '' : 'dim'), btn('redo', 'Redo (Ctrl+Y)', () => this.doRedo(), '', this.redo.length ? '' : 'dim'),
       h('div', { class: 'grow' }),
-      feedBtn, btn('copytrade', f.ninja.copy?.on ? 'Copy trading is ON' : 'Copy trading: repeat one account\'s trades on your other accounts', () => this.copyDialog(), '', f.ninja.copy?.on ? 'on copy-on' : ''),
-      PHONE ? null : btn('phone', 'Use trade4free on your phone', () => this.phoneDialog(), '', f.ninja.remote?.on ? 'on' : ''), layBtn,
+      feedBtn, PHONE ? null : btn('phone', 'Use trade4free on your phone', () => this.phoneDialog(), '', f.ninja.remote?.on ? 'on' : ''), layBtn,
       btn('gear', 'Chart settings', () => this.chartSettings()), camBtn,
       btn(this.ws.theme === 'dark' ? 'moon' : 'sun', 'Light / dark theme', () => this.setTheme(this.ws.theme === 'dark' ? 'light' : 'dark')),
       btn('fullscreen', 'Fullscreen', () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen())),

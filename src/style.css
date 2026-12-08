@@ -314,4 +314,7 @@ body.phone .ph-pair { flex-direction: column; align-items: center; }
 .ct-st { font-style: normal; font-size: 11.5px; color: var(--muted); } .ct-st.ok { color: var(--up); } .ct-st.syncing { color: var(--accent); }
 .ct-btns { display: flex; gap: 10px; margin: 14px 0 4px; } .ct-flat { color: var(--down); } .cpy .tg-hint div + div { margin-top: 6px; } .cpy input:disabled, .cpy select:disabled { opacity: 0.55; }
 .tr-copy { cursor: pointer; } .tr-copy.leader { color: var(--up); border-color: var(--up); } .tbtn.copy-on { color: var(--up); }
+/* Narrower screens: the less important top bar buttons keep their icon and lose their text, so nothing is pushed off the right edge. */
+@media (max-width: 1640px) { body:not(.phone) .top .tbtn.opt > span + span { display: none; } }
+@media (max-width: 1400px) { body:not(.phone) .top .tbtn.opt2 > span + span { display: none; } }
 .ph-need { display: block; } .ph-need ol { margin: 8px 0 10px; }

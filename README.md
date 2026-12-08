@@ -81,7 +81,7 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 | See your trades and statistics | **Journal** button |
 | Get alerts on your phone | **Alerts** panel, phone icon (Telegram) |
 | Open the charts on your phone | Phone button (top right) |
-| Copy trades to your other accounts | Copy trading button (top right, three linked dots) |
+| Copy trades to your other accounts | **Copy** button, next to Trade |
 | Arrange several charts | Layout button (top right): presets, split, drag the borders, maximise with `Alt+Enter` |
 | Change colours and style | Cog button (top right): candles, lines, scales, themes |
 | Practise without risk | Choose the **Sim101** account, or use the simulated **Paper** account on demo data |
@@ -117,7 +117,7 @@ Click the **phone button** in the top bar, switch on **Phone access** and scan t
 
 ### Copy trading
 
-Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers**, then press **Start copying**. Each follower trades exactly what you trade on the leader. To make one trade bigger, raise its **size ×**: 2 means double the leader's size, 3 triple.
+Click **Copy** in the top bar, next to Trade. Choose the **leader** (the account you trade on), tick the **followers**, then press **Start copying**. Each follower trades exactly what you trade on the leader. To make one trade bigger, raise its **size ×**: 2 means double the leader's size, 3 triple.
 
 - Whenever the leader's position changes, each follower is brought to the same position with a market order. A follower can fill a tick or so away from the leader.
 - The leader's stop orders are repeated on the followers, so each account has its own stop at the exchange. Take profit orders are not repeated: when the leader's take profit fills, the followers close at market.
