@@ -28,7 +28,7 @@ namespace NinjaTrader.NinjaScript.AddOns
     public class Trade4FreeBridge : AddOnBase
     {
         public const int Port = 47800;
-        public const string Version = "1.6";
+        public const string Version = "1.7";
         /// <summary>Orders are only accepted from the trade4free page served on this local port.</summary>
         public const int AppPort = 5173;
         private static readonly object startLock = new object();
@@ -108,7 +108,7 @@ namespace NinjaTrader.NinjaScript.AddOns
 
         private void LoadCfg()
         {
-            string copyLeader = ""; bool copyStops = true; List<string> copyFollow = new List<string>();
+            string copyLeader = ""; bool copyStops = true; int copyBase = 1; List<string> copyFollow = new List<string>();
             try
             {
                 if (File.Exists(CfgPath))
@@ -123,11 +123,12 @@ namespace NinjaTrader.NinjaScript.AddOns
                         else if (name == "key") Key = val;
                         else if (name == "copyleader") copyLeader = val;
                         else if (name == "copystops") copyStops = val != "0";
+                        else if (name == "copybase") int.TryParse(val, out copyBase);
                         else if (name == "copyfollow") copyFollow.Add(val);
                     }
             }
             catch { }
-            Copy.Set(copyLeader, copyStops, copyFollow);
+            Copy.Set(copyLeader, copyBase, copyStops, copyFollow);
             if (Key == null || Key.Length < 16) { Key = NewKey(); SaveCfg(); }
         }
 
@@ -234,16 +235,18 @@ namespace NinjaTrader.NinjaScript.AddOns
             foreach (T4FClient c in copy) { try { if (c.LocalApp) c.Send(json); } catch { } }
         }
 
-        /// <summary>copy|set|leader|stops(1/0)|account:multiplier|...   copy|on   copy|off   copy|flat.
+        /// <summary>copy|set|leader|leaderContracts|stops(1/0)|account:contracts|...   copy|on   copy|off   copy|flat.
         /// Settings and switching on only from this computer; switching off and flattening from any device that may trade.</summary>
         public void CopyCmd(string[] p, bool localApp, bool mayTrade)
         {
             string a = p.Length > 1 ? p[1] : "";
-            if (a == "set" && localApp && p.Length >= 4)
+            if (a == "set" && localApp && p.Length >= 5)
             {
                 List<string> fs = new List<string>();
-                for (int i = 4; i < p.Length; i++) fs.Add(p[i]);
-                if (Copy.Set(p[2], p[3] == "1", fs) == null) lock (cfgLock) SaveCfg();
+                for (int i = 5; i < p.Length; i++) fs.Add(p[i]);
+                int lead;
+                if (!int.TryParse(p[3], out lead)) lead = 1;
+                if (Copy.Set(p[2], lead, p[4] == "1", fs) == null) lock (cfgLock) SaveCfg();
             }
             else if (a == "on" && localApp) { try { T4FTrade.Hook(); } catch { } Copy.Start(); }
             else if (a == "off" && mayTrade) Copy.Stop("");
@@ -1268,8 +1271,9 @@ namespace NinjaTrader.NinjaScript.AddOns
     }
 
     /// <summary>
-    /// Copy trading by following the position: each follower account is kept at the leader's position times its multiplier,
-    /// with market orders. The leader's protective stop orders are repeated on the followers so they stay protected if this
+    /// Copy trading by following the position. Every account in the group has its own number of contracts, the way a
+    /// trading group is set up: with the leader on 1 and a follower on 3, the follower holds three contracts for each one
+    /// the leader holds. Followers are brought in line with market orders. The leader's protective stop orders are repeated on the followers so they stay protected if this
     /// computer goes down. It always starts switched off, and it stops itself (leaving everything as it is) when an order is
     /// rejected, an account disconnects or it has to correct the same position too often.
     /// </summary>
@@ -1293,6 +1297,8 @@ namespace NinjaTrader.NinjaScript.AddOns
         private volatile bool on;
         private string leader = "", msg = "", level = "";
         private bool stops = true;
+        /// <summary>The leader's contracts in the group; a follower's size is its own contracts divided by this.</summary>
+        private int baseQty = 1;
         private int msgN;
         /// <summary>Milliseconds; replaced in the tests.</summary>
         public Func<long> Now = delegate { return DateTime.UtcNow.Ticks / 10000; };
@@ -1310,8 +1316,8 @@ namespace NinjaTrader.NinjaScript.AddOns
 
         private void Say(string lvl, string text) { level = lvl; msg = text; msgN++; T4FServer.Log("Trade4FreeBridge copy: " + text); }
 
-        /// <summary>Leader, whether stops are repeated, and "account:multiplier" for each follower. Refused while copying.</summary>
-        public string Set(string newLeader, bool newStops, IEnumerable<string> list)
+        /// <summary>Leader and its contracts, whether stops are repeated, and "account:contracts" for each follower. Refused while copying.</summary>
+        public string Set(string newLeader, int newBase, bool newStops, IEnumerable<string> list)
         {
             lock (gate)
             {
@@ -1324,10 +1330,11 @@ namespace NinjaTrader.NinjaScript.AddOns
                     string name = item.Substring(0, k).Trim();
                     double r;
                     if (!double.TryParse(item.Substring(k + 1), NumberStyles.Float, CultureInfo.InvariantCulture, out r)) continue;
-                    if (name.Length == 0 || name == newLeader || !(r > 0) || fs.Any(f => f.Key == name)) continue;
-                    fs.Add(new KeyValuePair<string, double>(name, Math.Min(r, 50)));
+                    r = Math.Round(r);
+                    if (name.Length == 0 || name == newLeader || !(r >= 1) || fs.Any(f => f.Key == name)) continue;
+                    fs.Add(new KeyValuePair<string, double>(name, Math.Min(r, 500)));
                 }
-                leader = newLeader ?? ""; stops = newStops;
+                leader = newLeader ?? ""; stops = newStops; baseQty = Math.Max(1, Math.Min(newBase, 500));
                 followers.Clear(); followers.AddRange(fs);
                 return null;
             }
@@ -1339,6 +1346,7 @@ namespace NinjaTrader.NinjaScript.AddOns
             {
                 List<string> l = new List<string>();
                 l.Add("copyleader=" + leader);
+                l.Add("copybase=" + baseQty);
                 l.Add("copystops=" + (stops ? "1" : "0"));
                 foreach (KeyValuePair<string, double> f in followers) l.Add("copyfollow=" + f.Key + ":" + f.Value.ToString("R", CultureInfo.InvariantCulture));
                 return l.ToArray();
@@ -1399,7 +1407,7 @@ namespace NinjaTrader.NinjaScript.AddOns
             {
                 StringBuilder sb = new StringBuilder(256);
                 sb.Append("{\"type\":\"copy\",\"on\":").Append(on ? "true" : "false").Append(",\"leader\":").Append(T4FClient.Str(leader))
-                  .Append(",\"stops\":").Append(stops ? "true" : "false").Append(",\"n\":").Append(msgN).Append(",\"level\":").Append(T4FClient.Str(level))
+                  .Append(",\"base\":").Append(baseQty).Append(",\"stops\":").Append(stops ? "true" : "false").Append(",\"n\":").Append(msgN).Append(",\"level\":").Append(T4FClient.Str(level))
                   .Append(",\"msg\":").Append(T4FClient.Str(msg)).Append(",\"followers\":[");
                 int n = 0;
                 foreach (KeyValuePair<string, double> f in followers)
@@ -1407,7 +1415,7 @@ namespace NinjaTrader.NinjaScript.AddOns
                     string st;
                     if (!states.TryGetValue(f.Key, out st)) st = "";
                     if (n++ > 0) sb.Append(',');
-                    sb.Append("{\"name\":").Append(T4FClient.Str(f.Key)).Append(",\"ratio\":").Append(T4FClient.Num(f.Value)).Append(",\"state\":").Append(T4FClient.Str(st)).Append('}');
+                    sb.Append("{\"name\":").Append(T4FClient.Str(f.Key)).Append(",\"qty\":").Append(T4FClient.Num(f.Value)).Append(",\"state\":").Append(T4FClient.Str(st)).Append('}');
                 }
                 sb.Append("],\"accounts\":[");
                 n = 0;
@@ -1440,7 +1448,7 @@ namespace NinjaTrader.NinjaScript.AddOns
                         foreach (string sym in managed.ToArray())
                         {
                             int l = Pos(lp, sym), p = Pos(fp, sym);
-                            bool done = Step(f.Key, f.Value, sym, l, p, ls);
+                            bool done = Step(f.Key, f.Value / baseQty, sym, l, p, ls);
                             if (!on) return;
                             if (!done) ok = false;
                             if (!done || p != 0) idle[sym] = false;

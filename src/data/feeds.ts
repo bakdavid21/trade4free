@@ -194,7 +194,7 @@ export const BRIDGE_URL = PHONE ? `ws://${location.host}/` : 'ws://127.0.0.1:478
 export interface RemoteInfo { on: boolean; trade: boolean; tsOnly?: boolean; key: string; port: number; phones: number; host: string; ips: string[] }
 
 /** Copy trading as the bridge reports it: the leader account, its followers and whether it is running. */
-export interface CopyInfo { on: boolean; leader: string; stops: boolean; n: number; level: string; msg: string; followers: { name: string; ratio: number; state: string }[]; accounts: string[] }
+export interface CopyInfo { on: boolean; leader: string; /** the leader's contracts in the group */ base: number; stops: boolean; n: number; level: string; msg: string; followers: { name: string; /** this account's contracts in the group */ qty: number; state: string }[]; accounts: string[] }
 
 export class NinjaFeed implements Feed, Broker {
   id = 'ninja' as const;
@@ -218,7 +218,7 @@ export class NinjaFeed implements Feed, Broker {
   askLayout() { this.send('get'); }
   copy: CopyInfo | null = null;
   onCopy: () => void = () => {};
-  /** set|leader|1|account:multiplier|… | on | off | flat. Settings and switching on only work from the computer's own app. */
+  /** set|leader|leaderContracts|1|account:contracts|… | on | off | flat. Settings and switching on only work from the computer's own app. */
   copyCmd(cmd: string) { this.send('copy|' + cmd); }
   private enabled = false;
   private beating = false;

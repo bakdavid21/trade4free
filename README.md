@@ -117,7 +117,7 @@ Click the **phone button** in the top bar, switch on **Phone access** and scan t
 
 ### Copy trading
 
-Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers** and give each a size multiplier (1 = same size, 2 = double, 0.5 = half), then press **Start copying**.
+Click the **copy trading button** in the top bar (three linked dots). Choose the **leader** (the account you trade on), tick the **followers** and set the **contracts** for each account, then press **Start copying**. Sizes work like a trading group: with the leader on 1 and a follower on 3, the follower holds three contracts for every one the leader holds; trade 2 on the leader and the follower holds 6.
 
 - Whenever the leader's position changes, each follower is brought to the same position with a market order. A follower can fill a tick or so away from the leader.
 - The leader's stop orders are repeated on the followers, so each account has its own stop at the exchange. Take profit orders are not repeated: when the leader's take profit fills, the followers close at market.
@@ -126,7 +126,8 @@ Click the **copy trading button** in the top bar (three linked dots). Choose the
 - It is always off when NinjaTrader starts. **Flatten everything** stops copying and closes every position on the leader and the followers.
 - The copying runs inside NinjaTrader, so it keeps working when the trade4free tab is closed.
 - Try it between Sim101 and a second simulation account first, and check your prop firm's rules on copying between accounts.
-- Needs version 1.6 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
+- If the leader's contracts are set to more than 1 (say leader 2, follower 1), leader sizes that are not a multiple of that are rounded to whole contracts, never below 1.
+- Needs version 1.7 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
 
 ### Your data and backups
 

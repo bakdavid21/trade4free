@@ -57,7 +57,7 @@ const BRIDGE_NEEDED = 1.3;
 /** Bridge version that can serve a phone. */
 const BRIDGE_PHONE = 1.5;
 /** Bridge version that can copy trades between accounts. */
-const BRIDGE_COPY = 1.6;
+const BRIDGE_COPY = 1.7;
 const PHONE_WAIT = PHONE_KEY ? 'Connecting to your computer… NinjaTrader and trade4free have to be running there, with phone access switched on.' : 'This phone is not paired. In trade4free on your computer press the Phone button and scan the code.';
 const ALL_TFS: [string, string[]][] = [
   ['Ticks', ['100T', '500T', '1000T', '2000T']], ['Seconds', ['1S', '5S', '15S', '30S']], ['Minutes', ['1', '2', '3', '5', '10', '15', '30', '45']],
@@ -452,7 +452,7 @@ export class App {
     this.copyN = c.n; this.copyWasOn = c.on;
     this.refreshTop(); this.copyDraw?.(); this.trade.update();
   }
-  /** Leader, followers and multipliers; start, stop and flatten everything. The copying itself runs inside NinjaTrader. */
+  /** Leader, followers and each account's contracts; start, stop and flatten everything. The copying itself runs inside NinjaTrader. */
   copyDialog() {
     const n = this.feeds.ninja, body = h('div', { class: 'dlg-text ph cpy' });
     const draw = () => {
@@ -464,8 +464,9 @@ export class App {
         return;
       }
       const local = !PHONE, edit = local && !c.on;
-      const picked = new Map(c.followers.map((f) => [f.name, f.ratio]));
-      const put = (leader: string, stops: boolean, fs: Map<string, number>) => n.copyCmd(['set', leader, stops ? '1' : '0', ...[...fs].filter(([name]) => name !== leader).map(([name, r]) => name + ':' + r)].join('|'));
+      const picked = new Map(c.followers.map((f) => [f.name, f.qty])), base = c.base || 1;
+      const put = (leader: string, stops: boolean, fs: Map<string, number>, lead = base) => n.copyCmd(['set', leader, lead, stops ? '1' : '0', ...[...fs].filter(([name]) => name !== leader).map(([name, q]) => name + ':' + q)].join('|'));
+      const qtyInp = (value: number, enabled: boolean, title: string, on: (v: number) => void) => h('label', { class: 'ct-x', title }, h('input', { class: 'inp mini', type: 'number', min: 1, max: 500, step: 1, value, disabled: !enabled, onchange: (e: any) => { const v = Math.round(+e.target.value); if (v >= 1) on(Math.min(v, 500)); else draw(); } }), 'contracts');
       const names = [...new Set([...c.accounts, c.leader, ...c.followers.map((f) => f.name)].filter(Boolean))];
       const kids: (HTMLElement | null)[] = [];
       kids.push(h('div', { class: 'ct-state' + (c.on ? ' on' : c.level === 'error' && c.msg ? ' bad' : '') },
@@ -474,22 +475,23 @@ export class App {
       if (!names.length) kids.push(h('p', null, 'NinjaTrader reported no accounts. Connect your accounts in NinjaTrader (Connections menu).'));
       else {
         kids.push(h('label', { class: 'ct-row' }, h('b', null, 'Leader'), h('select', { class: 'inp', disabled: !edit, title: 'The account you trade on', onchange: (e: any) => put(e.target.value, c.stops, picked) },
-          h('option', { value: '', selected: !c.leader }, 'Choose the account you trade on'), names.map((a) => h('option', { value: a, selected: a === c.leader }, a + (c.accounts.includes(a) ? '' : ' (not connected)'))))));
+          h('option', { value: '', selected: !c.leader }, 'Choose the account you trade on'), names.map((a) => h('option', { value: a, selected: a === c.leader }, a + (c.accounts.includes(a) ? '' : ' (not connected)')))),
+          qtyInp(base, edit, 'The size you normally trade on the leader. The followers\' contracts are counted against this.', (v) => put(c.leader, c.stops, picked, v))));
         const rows = names.filter((a) => a !== c.leader).map((a) => {
           const on = picked.has(a), st = c.followers.find((f) => f.name === a)?.state || '';
           return h('div', { class: 'ct-f' + (on ? ' on' : '') },
             h('label', null, h('input', { type: 'checkbox', checked: on, disabled: !edit, onchange: (e: any) => { if (e.target.checked) picked.set(a, 1); else picked.delete(a); put(c.leader, c.stops, picked); } }), h('span', null, a + (c.accounts.includes(a) ? '' : ' (not connected)'))),
             c.on && on ? h('i', { class: 'ct-st ' + st }, st === 'ok' ? 'in line' : st === 'syncing' ? 'catching up…' : '') : null,
-            h('label', { class: 'ct-x', title: 'Size multiplier: 1 = same size as the leader, 2 = double, 0.5 = half (rounded, never less than 1 contract)' }, '×',
-              h('input', { class: 'inp mini', type: 'number', min: 0.1, max: 50, step: 0.5, value: on ? picked.get(a) : 1, disabled: !edit || !on, onchange: (e: any) => { const v = +e.target.value; if (v > 0) { picked.set(a, Math.min(v, 50)); put(c.leader, c.stops, picked); } else draw(); } })));
+            qtyInp(on ? picked.get(a)! : base, edit && on, `Contracts this account holds when the leader holds ${base}`, (v) => { picked.set(a, v); put(c.leader, c.stops, picked); }));
         });
         kids.push(h('div', { class: 'ct-list' }, h('b', null, 'Followers'), rows.length ? rows : h('div', { class: 'empty' }, c.leader ? 'No other account is connected in NinjaTrader.' : 'Choose the leader first.')));
+        if (c.leader && c.followers.length) kids.push(h('div', { class: 'ct-sum' }, `When ${c.leader} holds ${base}, ` + c.followers.map((f) => `${f.name} holds ${f.qty}`).join(', ') + `. Trade ${base * 2} on the leader and every account doubles.` + (base > 1 ? ` Leader sizes that are not a multiple of ${base} are rounded to whole contracts.` : '')));
         kids.push(h('label', { class: 'ph-sw' }, h('input', { type: 'checkbox', checked: c.stops, disabled: !edit, onchange: (e: any) => put(c.leader, e.target.checked, picked) }),
           h('span', null, h('b', null, 'Repeat the leader\'s stop orders on the followers'), h('small', null, 'Recommended. The followers then have their own stop at the exchange, so they stay protected if this computer or NinjaTrader goes down.'))));
         const start = () => {
           if (!c.leader || !c.followers.length) { toast('Choose the leader and at least one follower first.', 'error'); return; }
           const open = n.accounts.find((a) => a.name === c.leader)?.positions.length;
-          confirmBox('Start copy trading', `Leader: ${c.leader}. Followers: ${c.followers.map((f) => `${f.name} ×${f.ratio}`).join(', ')}. From now on real orders are sent to the follower accounts by themselves, at market.` + (open ? ' The leader has an open position: the followers enter it right away.' : ''), 'Start copying').then((ok) => { if (ok) n.copyCmd('on'); });
+          confirmBox('Start copy trading', `Leader: ${c.leader} (${base}). Followers: ${c.followers.map((f) => `${f.name} (${f.qty})`).join(', ')}. From now on real orders are sent to the follower accounts by themselves, at market.` + (open ? ' The leader has an open position: the followers enter it right away.' : ''), 'Start copying').then((ok) => { if (ok) n.copyCmd('on'); });
         };
         const flat = () => confirmBox('Flatten everything', `This stops copying, cancels every working order and closes every position, at market, on ${[c.leader, ...c.followers.map((f) => f.name)].filter(Boolean).join(', ')}.`, 'Flatten everything').then((ok) => { if (ok) n.copyCmd('flat'); });
         kids.push(h('div', { class: 'ct-btns' },
@@ -497,7 +499,7 @@ export class App {
           n.orders && (c.leader || c.followers.length) ? h('button', { class: 'btn ct-flat', onclick: flat }, 'Flatten everything') : null));
         if (!local) kids.push(h('div', { class: 'tg-hint' }, 'Copy trading is set up and started on the computer.' + (n.orders ? ' From here you can stop it or flatten everything.' : '')));
       }
-      kids.push(h('div', { class: 'tg-hint' }, h('div', null, 'How it works: whenever the leader\'s position changes, each follower is brought to the same position (times its multiplier) with a market order, so a follower can fill a tick or so away from the leader. Take profit orders are not repeated: when the leader\'s take profit fills, the followers close at market.'),
+      kids.push(h('div', { class: 'tg-hint' }, h('div', null, 'How it works: whenever the leader\'s position changes, each follower is brought to its own share of that position with a market order, so a follower can fill a tick or so away from the leader. Take profit orders are not repeated: when the leader\'s take profit fills, the followers close at market.'),
         h('div', null, 'It stops by itself, leaving everything as it is, if a follower rejects an order or an account disconnects, and it is always off when NinjaTrader starts. A stop is shown here' + (tgReady() ? ' and sent to your Telegram.' : '; set up Telegram alerts to get it on your phone too.')),
         h('div', null, 'Check your prop firm\'s rules on copying between accounts before using it on funded accounts.')));
       body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[]));

@@ -310,7 +310,7 @@ body.phone .ph-pair { flex-direction: column; align-items: center; }
 .ct-row { display: flex; align-items: center; gap: 12px; margin: 10px 0; } .ct-row .inp { flex: 1; min-width: 0; } .ct-row b, .ct-list > b { width: 70px; flex: none; }
 .ct-list { display: flex; flex-direction: column; gap: 4px; margin: 12px 0; } .ct-list > b { margin-bottom: 2px; }
 .ct-f { display: flex; align-items: center; gap: 10px; padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; } .ct-f.on { border-color: var(--line2); background: var(--panel2); }
-.ct-f > label:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; } .ct-x { display: flex; align-items: center; gap: 5px; color: var(--muted); } .ct-x .inp { width: 62px; }
+.ct-f > label:first-child { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; } .ct-x { display: flex; align-items: center; gap: 5px; color: var(--muted); } .ct-x .inp { width: 58px; } .ct-x { font-size: 12px; } .ct-row .ct-x .inp { flex: none; } .ct-sum { font-size: 12.5px; color: var(--muted); line-height: 1.5; margin: -4px 0 4px; }
 .ct-st { font-style: normal; font-size: 11.5px; color: var(--muted); } .ct-st.ok { color: var(--up); } .ct-st.syncing { color: var(--accent); }
 .ct-btns { display: flex; gap: 10px; margin: 14px 0 4px; } .ct-flat { color: var(--down); } .cpy .tg-hint div + div { margin-top: 6px; } .cpy input:disabled, .cpy select:disabled { opacity: 0.55; }
 .tr-copy { cursor: pointer; } .tr-copy.leader { color: var(--up); border-color: var(--up); } .tbtn.copy-on { color: var(--up); }
