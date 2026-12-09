@@ -138,6 +138,9 @@ export class Chart {
   tool = 'cursor'; draft: Drawing | null = null; measure: Drawing | null = null; selected: Drawing | null = null; hover: Drawing | null = null;
   magnet = false; stay = false; hideDrawings = false; lockDrawings = false;
   replayOn = false; replayPicking = false;
+  /** Replay of a loaded stretch of the past: the live candles wait here and keep updating until the replay ends. */
+  private liveAll: Bar[] | null = null;
+  get windowed() { return !!this.liveAll; }
   status = 'Loading…';
   extT: number | null = null;
   private mouse = { x: -1, y: -1, in: false };
@@ -180,7 +183,7 @@ export class Chart {
 
   // ------------------------------------------------------------------ data
   setData(bars: Bar[], info: SymbolInfo, tf: Timeframe, keepView = false) {
-    this.all = bars; this.bars = bars; this.replayOn = false; this.info = info; this.tf = tf;
+    this.all = bars; this.bars = bars; this.replayOn = false; this.liveAll = null; this.info = info; this.tf = tf;
     this.dec = decimalsFor(info.tickSize); this.status = bars.length ? '' : 'No data';
     this.calcStep(); this.dataVer++;
     if (!keepView) { this.ro = this.s.rightBars; this.scales = {}; this.selected = null; this.draft = null; this.measure = null; this.cb.onSelect?.(null); }
@@ -192,7 +195,7 @@ export class Chart {
     this.step = ms || (n > 1 ? Math.max(1, (this.bars[n - 1].t - this.bars[0].t) / (n - 1)) : 60000);
   }
   updateBar(bar: Bar, isNew: boolean) {
-    const a = this.all, n = a.length;
+    const a = this.liveAll || this.all, n = a.length;
     // Second and minute bars have stable open times, so match on time: live ticks may open a bar before the feed confirms it.
     if (n && (this.tf.unit === 'second' || this.tf.unit === 'minute')) {
       if (bar.t > a[n - 1].t) isNew = true;
@@ -211,12 +214,28 @@ export class Chart {
     this.bars = this.replayOn ? older.concat(this.bars) : this.all;
     this.dataVer++; this.render();
   }
-  clear(status: string) { this.all = []; this.bars = []; this.status = status; this.dataVer++; this.render(); }
+  clear(status: string) { this.replayOn = false; this.replayPicking = false; this.liveAll = null; this.all = []; this.bars = []; this.status = status; this.dataVer++; this.render(); }
 
   // ------------------------------------------------------------------ replay
   replayStart(idx: number) { this.replayOn = true; this.replayPicking = false; this.bars = this.all.slice(0, clamp(idx, 1, this.all.length - 1) + 1); this.ro = Math.max(this.ro, this.s.rightBars); this.dataVer++; this.render(); }
   replayStep(): boolean { if (!this.replayOn || this.bars.length >= this.all.length) return false; this.bars.push(this.all[this.bars.length]); this.dataVer++; this.render(); return true; }
-  replayStop() { this.replayOn = false; this.replayPicking = false; this.bars = this.all; this.dataVer++; this.render(); }
+  replayStop() {
+    this.replayOn = false; this.replayPicking = false;
+    if (this.liveAll) { this.all = this.liveAll; this.liveAll = null; this.ro = this.s.rightBars; this.scales = {}; }
+    this.bars = this.all; this.dataVer++; this.render();
+  }
+  /** Replays a stretch of the past that was loaded for it (`bars`), starting at `idx`. The live candles come back when the replay stops. */
+  replayWindow(bars: Bar[], idx: number) {
+    if (!this.liveAll) this.liveAll = this.all;
+    this.all = bars; this.ro = this.s.rightBars; this.scales = {};
+    this.replayStart(idx);
+  }
+  /** More candles after the end of the replayed stretch. */
+  appendWindow(bars: Bar[]) {
+    if (!this.liveAll || !this.all.length) return;
+    const last = this.all[this.all.length - 1].t;
+    for (const b of bars) if (b.t > last) this.all.push(b);
+  }
 
   // ------------------------------------------------------------------ coordinates
   xOf(i: number) { return this.W - (this.bars.length - 1 + this.ro - i + 0.5) * this.bs; }
@@ -374,7 +393,7 @@ export class Chart {
           const closeOnly = ['line', 'markers', 'step', 'area', 'baseline', 'columns'].includes(s.chartType);
           for (let i = from; i <= to; i++) { const x = b[i]; const h = closeOnly ? x.c : x.h, l = closeOnly ? x.c : x.l; if (h > hi) hi = h; if (l < lo) lo = l; }
           // Keep positions, orders and the order preview in view, unless they are far from the visible prices.
-          const tl = !this.replayOn && hi >= lo ? this.cb.getTradeLines?.() : null;
+          const tl = hi >= lo ? this.cb.getTradeLines?.() : null;
           if (tl && tl.length) { const r = Math.max(hi - lo, Math.abs(hi) * 0.0005); let h2 = hi, l2 = lo; for (const t of tl) { const v = t.price; if (v > hi + 3 * r || v < lo - 3 * r) continue; if (v > h2) h2 = v; if (v < l2) l2 = v; } hi = h2; lo = l2; }
         } else if (p.inst && p.inst._out) {
           const def = indicatorDef(p.inst.type)!;
@@ -795,7 +814,7 @@ export class Chart {
   private drawTradeLines(p: Pane, axis: boolean) {
     const list = this.cb.getTradeLines?.();
     if (!axis) this.tHits = [];
-    if (!list || !list.length || this.replayOn) return;
+    if (!list || !list.length) return;
     const ctx = this.ctx, d = this.drag;
     for (const t of list) {
       const price = d && d.k === 'tline' && d.key === t.key && d.moved ? d.price : t.price;

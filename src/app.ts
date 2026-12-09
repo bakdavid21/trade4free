@@ -1,4 +1,4 @@
-import { Alert, SymbolInfo, Timeframe, parseTf, tfFromKey, tfKey, tfLabel, tfLong } from './types';
+import { Alert, SymbolInfo, Timeframe, parseTf, tfFromKey, tfKey, tfLabel, tfLong, tfMs } from './types';
 import { FeedManager, FeedMode, Subscription, BRIDGE_URL, PHONE, PHONE_KEY } from './data/feeds';
 import { qrSvg } from './ui/qr';
 import { Chart, ChartSettings, CHART_TYPES, DARK, LIGHT, THEMES, FONTS } from './chart/chart';
@@ -7,8 +7,8 @@ import { smtAuto, smtSymbol } from './chart/ict';
 import { dataLevels } from './datalevels';
 import type { Bar } from './types';
 import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
-import { TIMEZONES, beat, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
-import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem } from './ui/dom';
+import { TIMEZONES, beat, clamp, clone, debounce, download, fmtClock, fmtDateTime, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
+import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem, DialogButton } from './ui/dom';
 import { icon } from './ui/icons';
 import { TradeUI, TradeCfg, defaultTrade } from './trade';
 import { Journal } from './journal';
@@ -99,7 +99,7 @@ class Cell {
       onContext: (ev, at) => app.contextMenu(this, ev, at),
       onIndicator: (inst, act) => { if (act === 'settings') app.indicatorSettings(this, inst); else if (act === 'remove') app.removeIndicator(this, inst); else { app.pushUndo(this); inst.visible = !inst.visible; c.invalidate(inst); app.save(); app.refreshSide(); } },
       onToolDone: () => app.setTool('cursor', true),
-      onReplayPick: (i) => { c.replayStart(i); app.refreshReplay(); },
+      onReplayPick: (i) => { app.trade.bt.end(); app.btOn = false; c.replayStart(i); app.refreshReplay(); app.trade.build(); },
       onEditText: (d) => app.editText(this, d),
       onDrawingSettings: (d) => app.drawingSettings(this, d),
       onSymbolClick: () => { app.activate(this.idx); app.symbolSearch(); },
@@ -107,7 +107,7 @@ class Cell {
       getToolDefaults: (t) => app.tpl.toolDefaults[t],
       isDemo: () => app.feeds.isDemo,
       getTradeMarks: () => app.journal.marks(this.info?.symbol),
-      getTradeLines: () => app.trade.lines(this.info?.symbol, this === app.cell),
+      getTradeLines: () => (c.replayOn && !app.btOn ? [] : app.trade.lines(this.info?.symbol, this === app.cell)),
       onTradeLineMove: (k, price) => app.trade.moveLine(k, price),
       onTradeLineClose: (k) => app.trade.closeLine(k),
       getAuxBars: (sym) => this.auxBars(sym),
@@ -149,7 +149,36 @@ class Cell {
   private async more() {
     if (this.loadingMore || !this.sub) return;
     this.loadingMore = true; const gen = this.gen;
-    try { const bars = await this.sub.loadMore(); if (gen === this.gen) this.chart.prepend(bars); } finally { this.loadingMore = false; }
+    try {
+      const c = this.chart;
+      if (c.windowed) {
+        // Replay of a past stretch: older candles come from before that stretch, not from before the live chart.
+        const first = c.all.length ? c.all[0].t : 0, n = c.all.length;
+        const b = first && this.sub.range ? await this.sub.range(first - this.span(1500) * this.backTry, first - 1) : null;
+        if (gen === this.gen && b && c.windowed) { c.prepend(b); this.backTry = c.all.length > n ? 1 : Math.min(8, this.backTry * 2); }
+      } else { const bars = await this.sub.loadMore(); if (gen === this.gen) this.chart.prepend(bars); }
+    } finally { this.loadingMore = false; }
+  }
+  private backTry = 1; private extending = false;
+  /** The time span that holds about `n` candles of this chart (whole days, as NinjaTrader delivers history by the day). */
+  span(n: number): number { return Math.max(1, Math.ceil((n * (this.chart.step || 60000)) / 82800000)) * 86400000; }
+  /** Replay of a past stretch: fetches the candles that follow it. False when there are none (the replay has reached today). */
+  async extend(): Promise<boolean> {
+    const c = this.chart, sub = this.sub;
+    if (this.extending || !c.windowed || !sub || !sub.range || !c.all.length) return false;
+    this.extending = true;
+    try {
+      // A weekend or holiday can leave the first span empty, so look further ahead once.
+      for (const k of [1, 5]) {
+        const last = c.all[c.all.length - 1].t, n = c.all.length;
+        const b = await sub.range(last + 1, last + this.span(1500) * k);
+        if (this.sub !== sub || !c.windowed || !b) return false;
+        c.appendWindow(b);
+        if (c.all.length > n) return true;
+        if (last + this.span(1500) * k > Date.now()) return false;
+      }
+      return false;
+    } finally { this.extending = false; }
   }
   /** Scrolls to a time span, loading older history first when needed. */
   async goto(t0: number, t1: number) {
@@ -175,7 +204,9 @@ export class App {
   scanner!: SetupScanner;
   private dtb: HTMLElement | null = null; private favEl = h('div', { class: 'favbar hidden' }); private centerEl!: HTMLElement; private clockEl = h('span', { class: 'clock' });
   private quotes = new Map<string, { last: number; prev: number; tick: number; un: () => void }>();
-  private replayTimer: any = null; private replaySpeed = 2; private clip: Drawing | null = null;
+  private replayTimer: any = null; private replaySpeed = 2; private replayInfo = h('span', { class: 'muted' });
+  /** A backtest is running: the replay trades the backtest account. A plain bar replay only plays candles back. */
+  btOn = false; private clip: Drawing | null = null;
   /** Narrow or touch screen: one chart, panels as sheets, bigger buttons. */
   private mq = matchMedia('(max-width: 760px), (pointer: coarse) and (max-width: 960px)');
   get small() { return this.mq.matches; }
@@ -389,7 +420,8 @@ export class App {
       h('div', { class: 'sep' }), typeBtn,
       btn('fx', 'Indicators ( / )', () => this.indicatorsDialog(), 'Indicators', 'opt2'), tplBtn,
       btn('bell', 'Add alert (Alt+A)', () => this.alertDialog(), 'Alert', 'opt'),
-      btn('replay', 'Bar replay', () => this.toggleReplay(), 'Replay', 'opt' + (c.chart.replayOn || c.chart.replayPicking ? ' on' : '')),
+      btn('replay', 'Bar replay: play the chart back candle by candle from a bar you click', () => this.toggleReplay(), 'Replay', 'opt' + (!this.btOn && (c.chart.replayOn || c.chart.replayPicking) ? ' on' : '')),
+      btn('backtest', 'Backtest: trade a past day on a paper account with your own balance, commissions and rules', () => this.backtestDialog(), 'Backtest', 'opt' + (this.btOn ? ' on' : '')),
       btn('trade', 'Trading panel: order entry, positions and orders', () => this.trade.toggle(), 'Trade', this.ws.trade.open ? 'on' : ''),
       btn('copytrade', f.ninja.copy?.on ? 'Copy trading is ON: your trades on the leader account are repeated on the followers. Click to stop or change.' : "Copy trading: repeat one account's trades on your other accounts", () => this.copyDialog(), f.ninja.copy?.on ? 'Copying' : 'Copy', f.ninja.copy?.on ? 'on copy-on' : ''),
       btn('journal', 'Trade journal: every trade recorded, with statistics and notes', () => this.journal.toggle(), 'Journal', 'opt2'),
@@ -422,7 +454,8 @@ export class App {
       { label: 'Alerts', icon: 'bell', onClick: () => sheet('alerts') },
       { label: 'Objects', icon: 'layers', onClick: () => sheet('objects') },
       { label: 'Templates', icon: 'template', onClick: () => this.templatesMenu(more) },
-      { label: 'Bar replay', icon: 'replay', checked: c.chart.replayOn || c.chart.replayPicking, onClick: () => this.toggleReplay() },
+      { label: 'Bar replay', icon: 'replay', checked: !this.btOn && (c.chart.replayOn || c.chart.replayPicking), onClick: () => this.toggleReplay() },
+      { label: 'Backtest', icon: 'backtest', checked: this.btOn, onClick: () => this.backtestDialog() },
       { label: 'Journal', icon: 'journal', onClick: () => this.journal.toggle() },
       { label: 'Copy trading', icon: 'copytrade', checked: !!f.ninja.copy?.on, onClick: () => this.copyDialog() },
       { label: 'Chart settings', icon: 'gear', onClick: () => this.chartSettings() },
@@ -1273,28 +1306,142 @@ export class App {
       h('span', { class: 'menu-ic' }), h('span', { class: 'menu-label' }, n), h('span', { class: 'ibtn', title: 'Delete', html: icon('x', 14), onclick: (e: Event) => { e.stopPropagation(); delete this.tpl.layouts[n]; this.saveTpl(); close(); } })));
   }
 
+  // ------------------------------------------------------------------ backtest account
+  backtestDialog() {
+    const bt = this.trade.bt, body = h('div', { class: 'dlg-text bt' }), state = h('div', { class: 'ct-state' });
+    const money = (v: number) => (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const parseComm = (text: string) => { const out: Record<string, number> = {}; for (const part of text.split(/[,;\n]+/)) { const m = /^\s*([A-Za-z0-9]+)\s*[=: ]\s*\$?(\d+(?:\.\d+)?)\s*$/.exec(part); if (m) out[m[1].toUpperCase()] = +m[2]; } return out; };
+    const v: Record<string, any> = { ...bt.cfg, commText: Object.keys(bt.cfg.commBy).map((k) => k + ' ' + bt.cfg.commBy[k]).join(', ') };
+    const draw = () => {
+      const a = bt.accounts[0], st = bt.status;
+      state.className = 'ct-state' + (st.failed || st.paused ? ' bad' : '');
+      state.replaceChildren(
+        h('b', null, st.failed ? 'Failed: ' + st.failed.toLowerCase() : st.paused ? 'Paused: daily loss limit reached' : 'Balance ' + money(a.netliq)),
+        h('span', null, `Result since the last reset: ${money(st.net)}, after ${money(st.commPaid)} commission on ${st.fills} fill${st.fills === 1 ? '' : 's'}.` + (st.floor != null ? ` The account fails below ${money(st.floor)}.` : '')));
+    };
+    const fields: FormField[] = [
+      { key: '_a', label: 'Account', type: 'section' },
+      { key: 'name', label: 'Name', type: 'text' },
+      { key: 'balance', label: 'Starting balance ($)', type: 'number', min: 100, step: 1000 },
+      { key: '_c', label: 'Costs', type: 'section' },
+      { key: 'comm', label: 'Commission and fees per contract, per side ($)', type: 'number', min: 0, step: 0.01 },
+      { key: 'commText', label: 'Different for some symbols (symbol and dollars, comma between)', type: 'textarea' },
+      { key: 'slip', label: 'Slippage on market and stop orders (ticks)', type: 'int', min: 0, max: 50 },
+      { key: '_f', label: 'Fills', type: 'section' },
+      { key: 'limitThrough', label: 'A limit order fills only when price trades one tick through it (a touch is not enough)', type: 'bool' },
+      { key: 'both', label: 'One candle reaches both stop loss and take profit', type: 'select', options: [['stop', 'Stop loss first (cautious)'], ['candle', 'Follow the candle (up candle: low first)'], ['target', 'Take profit first']] },
+      { key: '_r', label: 'Account rules, as at a prop firm (0 = off)', type: 'section' },
+      { key: 'maxQty', label: 'Largest position (contracts)', type: 'int', min: 0, max: 500 },
+      { key: 'dailyLoss', label: 'Daily loss limit ($): pauses trading until the next day', type: 'number', min: 0, step: 100 },
+      { key: 'dd', label: 'Maximum drawdown ($): fails the account', type: 'number', min: 0, step: 100 },
+      { key: 'ddType', label: 'The drawdown is measured from', type: 'select', options: [['trailing', 'The highest balance, open profit included (trailing)'], ['eod', 'The highest end-of-day balance'], ['static', 'The starting balance (fixed)']] },
+      { key: 'ddLock', label: 'A trailing drawdown stops rising once it reaches the starting balance', type: 'bool' },
+      { key: 'target', label: 'Profit target ($): tells you when it is reached', type: 'number', min: 0, step: 100 },
+    ];
+    const f = form(fields, v, (k, val) => {
+      if (k === 'commText') bt.setCfg({ commBy: parseComm(String(val)) });
+      else if (k === 'name') bt.setCfg({ name: String(val).trim() || 'Backtest' });
+      else bt.setCfg({ [k]: val } as any);
+      // A new starting balance applies at once while the account has not traded yet; otherwise at the next reset.
+      if (k === 'balance' && !bt.status.fills && !bt.busy) bt.reset();
+      draw(); this.trade.build();
+    });
+    draw();
+    // Where the backtest starts: the active chart, at a date and time of your choosing.
+    const cell = this.cell, local = (t: number) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const cur = this.btOn && cell.chart.bars.length ? cell.chart.bars[cell.chart.bars.length - 1].t : store.get<number>('btStart', 0) || Date.now() - 7 * 86400000;
+    const when = h('input', { class: 'inp', type: 'datetime-local', value: local(cur), max: local(Date.now()), title: 'In the time zone of this computer' }) as HTMLInputElement;
+    const start = () => { const t = new Date(when.value).getTime(); if (!isFinite(t)) { toast('Choose a start date and time.', 'error'); return false; } this.replayGoto(t); return true; };
+    const session = h('div', { class: 'form' },
+      h('div', { class: 'f-section wide' }, 'Session'),
+      h('label', { class: 'f-label' }, 'Chart'), h('div', { class: 'f-ctl' }, h('b', null, `${cell.info?.symbol || cell.cfg.symbol}, ${tfLabel(cell.tf)} chart`)),
+      h('label', { class: 'f-label' }, this.btOn ? 'Jump to date and time' : 'Start at date and time'), h('div', { class: 'f-ctl' }, when));
+    body.append(state, session, f, h('p', { class: 'muted' }, 'The backtest runs on the active chart, so choose the symbol and timeframe before you start. Minute charts reach back several years, second charts some months. This account only exists in a backtest. Its orders are filled from the replayed candles and never reach NinjaTrader. Its trades are kept in the journal under this name, apart from your real trades. A candle shows only its open, high, low and close, so fills inside one candle are an estimate: one-minute candles give the most exact results.'));
+    dialog(this.btOn ? 'Backtest settings' : 'Backtest', body, [
+      { label: 'Reset account', danger: true, left: true, onClick: () => {
+        const n = this.journal.count(bt.cfg.name);
+        confirmBox('Reset the backtest account', `The balance goes back to ${money(bt.cfg.balance)}, open positions and orders are removed` + (n ? `, and the ${n} recorded fill${n === 1 ? '' : 's'} of this account are deleted from the journal.` : '.') + ' Your real trades are not touched.', 'Reset').then((ok) => { if (!ok) return; this.journal.removeAccount(bt.cfg.name); bt.reset(); draw(); this.trade.build(); toast('Backtest account reset.'); });
+        return false;
+      } },
+      this.btOn ? { label: 'End backtest', onClick: () => this.stopReplay() } : { label: 'Cancel' },
+      this.btOn ? { label: 'Close' } : null,
+      { label: this.btOn ? 'Jump to date' : 'Start backtest', primary: true, onClick: start }].filter(Boolean) as DialogButton[], { width: 580 });
+  }
+
   // ------------------------------------------------------------------ replay
   toggleReplay() {
     const c = this.chart;
-    if (c.replayOn || c.replayPicking) { this.stopReplay(); return; }
+    if (c.replayOn || c.replayPicking) { const wasBt = this.btOn; this.stopReplay(); if (!wasBt) return; }
     if (c.bars.length < 10) return;
     c.replayPicking = true; c.render(); toast('Click the bar where the replay should start'); this.refreshReplay(); this.refreshTop();
   }
-  stopReplay() { clearInterval(this.replayTimer); this.replayTimer = null; for (const c of this.cells) if (c.chart.replayOn || c.chart.replayPicking) c.chart.replayStop(); this.refreshReplay(); this.refreshTop(); }
+  stopReplay() {
+    clearInterval(this.replayTimer); this.replayTimer = null;
+    this.trade?.bt.end(); this.btOn = false;
+    for (const c of this.cells) if (c.chart.replayOn || c.chart.replayPicking) c.chart.replayStop();
+    this.refreshReplay(); this.refreshTop(); this.trade?.build();
+  }
+  /** Hands the newest replayed candle to the backtest account. */
+  btFeed(cell: Cell, first: boolean) { const c = cell.chart; if (this.btOn && c.replayOn && cell.info && c.bars.length) this.trade.bt.feed(cell.info, c.bars[c.bars.length - 1], first); }
+  /** One candle forward in the replay; the backtest account fills its orders from that candle. */
+  replayAdvance(): boolean {
+    const cell = this.cell, c = cell.chart;
+    if (!c.replayOn) return false;
+    if (c.windowed && c.all.length - c.bars.length < 300) cell.extend();
+    if (!c.replayStep()) return false;
+    this.btFeed(cell, false); this.replayNote();
+    return true;
+  }
+  private replayNote() {
+    const c = this.chart;
+    this.replayInfo.textContent = c.replayPicking ? 'Click a bar to start' : c.bars.length ? fmtDateTime(c.bars[c.bars.length - 1].t, this.cell.cfg.settings.timezone || 'local', false) : '';
+  }
+  /** Starts the replay at a date and time, loading that stretch of history from NinjaTrader. */
+  async replayGoto(t: number) {
+    const cell = this.cell, c = cell.chart, sub = cell.sub;
+    if (!(t > 0)) return;
+    if (!sub || !sub.range || !tfMs(c.tf)) { toast('Starting at a date needs NinjaTrader data and a time based chart (seconds, minutes, hours or days).', 'error', 8000); return; }
+    if (t > Date.now()) { toast('That date is in the future.', 'error'); return; }
+    clearInterval(this.replayTimer); this.replayTimer = null;
+    this.trade.bt.end(); this.btOn = false;
+    toast('Loading the candles around that date…');
+    let bars: Bar[] | null = null, past = 0;
+    // A weekend or holiday just before the date leaves too little to look back on, so widen once.
+    for (const k of [1, 4]) {
+      bars = await sub.range(t - cell.span(2500) * k, t + cell.span(1500));
+      if (cell.sub !== sub) return;
+      past = bars ? bars.filter((b) => b.t <= t).length : 0;
+      if (past >= 200) break;
+    }
+    if (!bars || bars.length < 10 || past < 2) { toast('NinjaTrader has no candles around that date on this timeframe. Try a higher timeframe: second charts reach back some months, minute charts several years.', 'error', 10000); return; }
+    c.replayWindow(bars, past - 1); this.btOn = true; store.set('btStart', t);
+    this.btFeed(cell, true); this.refreshReplay(); this.refreshTop(); this.trade.build();
+  }
   refreshReplay() {
     const c = this.chart, on = c.replayOn || c.replayPicking;
+    // No chart is replaying any more (symbol or timeframe changed, layout rebuilt): the backtest session is over.
+    if (this.trade && !this.cells.some((x) => x.chart.replayOn)) { this.trade.bt.end(); this.btOn = false; }
     this.replayBar.classList.toggle('hidden', !on);
     if (!on) { clearInterval(this.replayTimer); this.replayTimer = null; return; }
     const playing = !!this.replayTimer;
-    const play = () => { if (this.replayTimer) { clearInterval(this.replayTimer); this.replayTimer = null; } else if (c.replayOn) this.replayTimer = setInterval(() => { if (!this.chart.replayStep()) { clearInterval(this.replayTimer); this.replayTimer = null; this.refreshReplay(); } }, 1000 / this.replaySpeed); this.refreshReplay(); };
-    this.replayBar.replaceChildren(
+    const play = () => { if (this.replayTimer) { clearInterval(this.replayTimer); this.replayTimer = null; } else if (c.replayOn) this.replayTimer = setInterval(() => { if (!this.replayAdvance()) { clearInterval(this.replayTimer); this.replayTimer = null; this.refreshReplay(); } }, 1000 / this.replaySpeed); this.refreshReplay(); };
+    const controls = [
+      h('button', { class: 'ibtn', title: playing ? 'Pause' : 'Play', disabled: !c.replayOn, html: icon(playing ? 'pause' : 'play', 16), onclick: play }),
+      h('button', { class: 'ibtn', title: 'Forward one bar (→)', disabled: !c.replayOn, html: icon('step', 16), onclick: () => this.replayAdvance() }),
+      h('select', { class: 'inp mini', title: 'Speed', onchange: (e: any) => { this.replaySpeed = +e.target.value; if (this.replayTimer) { play(); play(); } } }, [0.5, 1, 2, 5, 10, 25].map((n) => h('option', { value: n, selected: n === this.replaySpeed }, n + ' bars/s'))),
+      this.replayInfo];
+    if (this.btOn) this.replayBar.replaceChildren(
+      h('b', null, 'Backtest'), ...controls,
+      h('div', { class: 'grow' }),
+      this.ws.trade.open ? null : h('button', { class: 'btn small', title: 'Open the trading panel to place backtest orders', onclick: () => this.trade.toggle() }, 'Trade'),
+      h('button', { class: 'btn small', title: 'Start date, balance, commissions, slippage and rules', onclick: () => this.backtestDialog() }, 'Backtest settings'),
+      h('button', { class: 'btn small', onclick: () => this.stopReplay() }, 'End backtest'));
+    else this.replayBar.replaceChildren(
       h('b', null, 'Replay'),
       h('button', { class: 'btn small', onclick: () => { clearInterval(this.replayTimer); this.replayTimer = null; c.replayStop(); c.replayPicking = true; c.render(); this.refreshReplay(); } }, 'Pick bar'),
-      h('button', { class: 'ibtn', title: playing ? 'Pause' : 'Play', disabled: !c.replayOn, html: icon(playing ? 'pause' : 'play', 16), onclick: play }),
-      h('button', { class: 'ibtn', title: 'Forward one bar (→)', disabled: !c.replayOn, html: icon('step', 16), onclick: () => c.replayStep() }),
-      h('select', { class: 'inp mini', title: 'Speed', onchange: (e: any) => { this.replaySpeed = +e.target.value; if (this.replayTimer) { play(); play(); } } }, [0.5, 1, 2, 5, 10, 25].map((n) => h('option', { value: n, selected: n === this.replaySpeed }, n + ' bars/s'))),
-      h('span', { class: 'muted' }, c.replayPicking ? 'Click a bar to start' : `${c.bars.length} / ${c.all.length} bars`),
+      ...controls,
       h('button', { class: 'btn small', onclick: () => this.stopReplay() }, 'Exit'));
+    this.replayNote();
     this.refreshTop();
   }
 
@@ -1338,7 +1485,7 @@ export class App {
       return;
     }
     if (k === 'ArrowLeft') { c.scroll(e.shiftKey ? -20 : -3); return done(); }
-    if (k === 'ArrowRight') { if (c.replayOn) c.replayStep(); else c.scroll(e.shiftKey ? 20 : 3); return done(); }
+    if (k === 'ArrowRight') { if (c.replayOn) this.replayAdvance(); else c.scroll(e.shiftKey ? 20 : 3); return done(); }
     if (k === 'ArrowUp' || k === '+' || k === '=') { c.zoom(1.2); return done(); }
     if (k === 'ArrowDown' || k === '-') { c.zoom(1 / 1.2); return done(); }
     if (k === 'End') { c.goLive(); return done(); }

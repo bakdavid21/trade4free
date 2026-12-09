@@ -34,7 +34,7 @@ export interface Broker {
   onExec: (e: Exec) => void;
   /** Fills of the last N days. */
   history(days: number): Promise<Exec[]>;
-  id: 'paper' | 'ninja';
+  id: 'paper' | 'ninja' | 'backtest';
   accounts: TAccount[];
   ready: boolean;
   onChange: () => void;

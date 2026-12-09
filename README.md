@@ -6,6 +6,7 @@ It runs on your own computer, shows the market data your NinjaTrader connection 
 - **Charts:** 11 chart types, any timeframe (ticks, seconds, minutes, hours, days, range, volume), 38 indicators, bar replay.
 - **Drawings:** 34 tools (trend lines, Fibonacci, channels, shapes, text, long/short position, volume profile and more), saved per symbol.
 - **Trading:** buy and sell from the chart, drag your stop loss and take profit before and after the order, see positions and orders as lines.
+- **Backtesting:** replay any past day candle by candle and trade it on a paper account with your own balance, commissions, slippage and prop firm rules.
 - **Journal:** every trade is recorded by itself, with statistics, a calendar, and notes.
 - **Alerts:** price alerts and multi-timeframe setup alarms, with sound, and sent to your phone through Telegram if you like.
 - **On your phone:** your live charts with a touch layout, reached privately through Tailscale.
@@ -84,6 +85,8 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 | Copy trades to your other accounts | **Copy** button, next to Trade |
 | Arrange several charts | Layout button (top right): presets, split, drag the borders, maximise with `Alt+Enter` |
 | Change colours and style | Cog button (top right): candles, lines, scales, themes |
+| Backtest on past days | **Backtest** button: set the start date and the account, **Start backtest**, then trade as usual. See *Backtesting* below |
+| Watch a past stretch again | **Replay** button, then click the candle to start from (no trading) |
 | Practise without risk | Choose the **Sim101** account, or use the simulated **Paper** account on demo data |
 
 **Keyboard shortcuts:** `Alt+T` trend line, `Alt+H` horizontal line, `Alt+V` vertical line, `Alt+F` Fibonacci, `Alt+R` reset view, `Alt+A` alert, `Alt+S` screenshot, `Alt+Enter` maximise chart, `Shift`+drag measure, `Del` remove, `Ctrl+Z` / `Ctrl+Y` undo / redo.
@@ -95,6 +98,30 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 - Stop loss and take profit are sent as soon as your entry fills, as a linked pair: when one fills, the other is cancelled.
 - Orders go through NinjaTrader, so NinjaTrader must be running and connected.
 - Try every new thing on Sim101 first.
+
+### Backtesting
+
+A backtest plays a past day back candle by candle while the trading panel trades a **backtest account**: a paper account that only exists inside the backtest. Nothing it does reaches NinjaTrader. (The separate **Replay** button only plays candles back, without trading.)
+
+1. Put the symbol and timeframe you want on the chart, then click **Backtest** in the top bar.
+2. In the window, set the date and time to start at and check the account settings. Click **Start backtest**.
+3. Open **Trade**. The account now reads **Backtest**. Place orders exactly as you do live: direction, quantity, drag the stop loss and take profit lines.
+4. Step forward with the play button, the step button or the right arrow key. Orders fill from the candles as they appear.
+5. Open the **Journal** during the backtest to see the results of the backtest account: profit and loss, win rate, average R, equity curve, calendar. They are kept apart from your real trades.
+6. **End backtest** in the bar under the chart takes you back to the live chart.
+
+**The backtest account** is set up in that same window (also reachable from the cog next to the account name, or **Backtest settings** in the bar under the chart):
+
+- **Starting balance** and name.
+- **Commission** per contract per side, with a different amount for some symbols (micros, for example).
+- **Slippage** in ticks on market and stop orders.
+- **Fills:** whether a limit order fills on a touch or only when price trades through it, and what happens when one candle reaches both your stop loss and your take profit (stop loss first is the cautious default).
+- **Rules, as at a prop firm:** largest position, daily loss limit, maximum drawdown (trailing, end-of-day or fixed) and a profit target. Breaking the drawdown fails the account until you reset it.
+- **Reset account** puts the balance back and removes that account's trades from the journal.
+
+**How far back?** As far as your NinjaTrader data goes. With a typical futures connection, minute charts reach back several years, second charts some months, daily charts ten years or more. Far-back prices of a futures contract are joined from older contracts by NinjaTrader, so the absolute price level is shifted while the moves in points are right.
+
+**Good to know:** a candle only shows its open, high, low and close, so what happened inside one candle is an estimate. Backtest on one-minute candles (or seconds) for the most exact fills. Changing the symbol or timeframe ends the backtest and closes any open backtest position at the last replayed price.
 
 ### The journal
 

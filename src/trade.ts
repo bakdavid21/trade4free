@@ -1,5 +1,6 @@
 import type { App } from './app';
 import { Broker, PaperBroker, TAccount, TOrder, OrderReq } from './data/feeds';
+import { BacktestBroker } from './backtest';
 import type { TradeLine } from './chart/chart';
 import { h, toast, confirmBox, MenuItem } from './ui/dom';
 import { icon } from './ui/icons';
@@ -18,6 +19,8 @@ const priceOf = (o: TOrder) => (o.type === 'limit' ? o.limit : o.stop);
 export class TradeUI {
   el = h('div', { class: 'trade hidden' });
   paper = new PaperBroker();
+  /** The backtest account: used instead of the real one whenever the active chart is in bar replay. */
+  bt = new BacktestBroker();
   private price = 0;
   private stats = h('div', { class: 'tr-stats' });
   private body = h('div', { class: 'tr-body' });
@@ -29,34 +32,39 @@ export class TradeUI {
   private revealSig = '';
 
   constructor(private app: App) {
-    for (const b of [this.paper, app.feeds.ninja] as Broker[]) {
+    for (const b of [this.paper, this.bt, app.feeds.ninja] as Broker[]) {
       b.onChange = () => { if (b === this.broker) { this.app.journal?.track(); this.update(); } };
       b.onNotice = (level, msg) => { if (b === this.broker && this.cfg.open) toast(msg, level === 'error' ? 'error' : 'alert', level === 'error' ? 9000 : 4000); };
     }
   }
   get cfg(): TradeCfg { return this.app.ws.trade; }
-  get broker(): Broker { return this.app.feeds.isDemo ? this.paper : this.app.feeds.ninja; }
+  /** A backtest is running on the active chart (a plain bar replay does not trade). */
+  get replaying(): boolean { return this.app.btOn && !!this.app.cell?.chart.replayOn; }
+  get broker(): Broker { return this.replaying ? this.bt : this.app.feeds.isDemo ? this.paper : this.app.feeds.ninja; }
   /** The chosen account; never silently falls back to a live account. */
   get account(): TAccount | undefined {
     const list = this.broker.accounts;
+    if (this.broker.id === 'backtest') return list[0];
     return list.find((a) => a.name === this.cfg.account) || list.find((a) => a.name === 'Sim101' || a.name === 'Paper');
   }
   private get symbol() { const c = this.app.cell; return c?.info?.symbol || ''; }
   /** 'leader' or 'follower' while copy trading is running and the chosen account takes part in it. */
   private get copyRole(): '' | 'leader' | 'follower' {
     const c = this.app.feeds.ninja.copy, a = this.account;
-    if (!c || !c.on || !a || this.broker.id === 'paper') return '';
+    if (!c || !c.on || !a || this.broker.id !== 'ninja') return '';
     return a.name === c.leader ? 'leader' : c.followers.some((f) => f.name === a.name) ? 'follower' : '';
   }
-  private get sig() { const b = this.broker; return b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole; }
-  private last(): number { const b = this.app.cell?.chart.all; return b && b.length ? b[b.length - 1].c : NaN; }
+  private get sig() { const b = this.broker; return b.id + '#' + b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole; }
+  /** The candles the order ticket goes by: in a replay only the ones replayed so far. */
+  private bars() { const c = this.app.cell?.chart; return c ? (this.replaying ? c.bars : c.all) : undefined; }
+  private last(): number { const b = this.bars(); return b && b.length ? b[b.length - 1].c : NaN; }
   private fmt(v: number, tick: number) { return fmtNum(v, decimalsFor(tick)); }
 
   private needPreset = false;
   /** Opening the panel with no stop loss and take profit set: put both a sensible distance away (1 and 2 times the recent
    *  average bar size), so their lines are on the chart straight away and can be dragged. Nothing is sent until Buy/Sell. */
   private preset(): boolean {
-    const cfg = this.cfg, c = this.app.cell, tick = c?.info?.tickSize, bars = c?.chart.all;
+    const cfg = this.cfg, c = this.app.cell, tick = c?.info?.tickSize, bars = this.bars();
     if (cfg.sl > 0 || cfg.tp > 0) { this.needPreset = false; return false; }
     if (!tick || !bars || bars.length < 5) return false; // chart still loading: tried again when it has data
     const n = Math.min(30, bars.length);
@@ -66,7 +74,7 @@ export class TradeUI {
     cfg.sl = sl; cfg.tp = sl * 2; this.needPreset = false;
     return true;
   }
-  toggle() { this.sent = false; this.cfg.open = !this.cfg.open; this.needPreset = this.cfg.open; if (this.cfg.open) this.preset(); this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
+  toggle() { this.sent = false; this.cfg.open = !this.cfg.open; this.needPreset = this.cfg.open; if (this.cfg.open) this.preset(); this.app.save(); this.build(); this.app.refreshTop(); this.app.refreshReplay(); this.app.renderAll(); this.reveal(); }
   /** Makes sure the order preview, positions and orders are inside the visible price range (the scale no longer re-fits by itself). */
   reveal() {
     if (!this.cfg.open) return;
@@ -90,7 +98,7 @@ export class TradeUI {
     const tick = this.app.cell?.info?.tickSize || 0.01;
     if (!this.price || !isFinite(this.price)) this.price = this.last();
     const priceInp = h('input', { class: 'inp mini tr-price' + (cfg.type === 'market' ? ' hidden' : ''), type: 'number', step: tick, value: isFinite(this.price) ? +this.price.toFixed(8) : '', title: 'Order price (or drag the preview line on the chart)', oninput: (e: any) => { this.price = +e.target.value; this.sent = false; this.app.renderAll(); } });
-    const paper = b.id === 'paper';
+    const paper = b.id !== 'ninja', isBt = b.id === 'backtest';
     const viewOnly = !paper && !this.app.feeds.ninja.orders;
     this.el.classList.toggle('view-only', viewOnly);
     this.el.style.height = (cfg.h || 178) + 'px';
@@ -102,9 +110,11 @@ export class TradeUI {
     } });
     this.el.replaceChildren(grip,
       h('div', { class: 'tr-ticket' },
-        h('select', { class: 'inp mini tr-acct' + (paper ? ' paper' : ''), title: 'Trading account', onchange: (e: any) => { cfg.account = e.target.value; save(); this.update(); } },
-          b.accounts.map((a) => h('option', { value: a.name, selected: a === acct }, a.name + (paper ? ' (simulated)' : a.connected ? '' : ' (offline)')))),
+        h('select', { class: 'inp mini tr-acct' + (paper ? ' paper' : ''), title: 'Trading account', onchange: (e: any) => { if (!isBt) cfg.account = e.target.value; save(); this.update(); } },
+          b.accounts.map((a) => h('option', { value: a.name, selected: a === acct }, a.name + (isBt ? ' (backtest)' : paper ? ' (simulated)' : a.connected ? '' : ' (offline)')))),
+        isBt ? h('button', { class: 'ibtn', title: 'Backtest settings: balance, commissions, slippage and rules', html: icon('gear', 15), onclick: () => this.app.backtestDialog() }) : null,
         h('b', { class: 'tr-sym' }, this.symbol || '—'),
+        isBt ? h('span', { class: 'tr-view tr-bt', title: 'A backtest is running: orders go to the backtest account and are filled from the replayed candles. Nothing is sent to NinjaTrader.' }, 'Backtest') : null,
         viewOnly ? h('span', { class: 'tr-view', title: 'Trading from the phone is switched off. It can be switched on in trade4free on the computer (Phone button).' }, 'View only') : null,
         this.copyRole ? h('span', { class: 'tr-view tr-copy ' + this.copyRole, title: this.copyRole === 'leader' ? 'Copy trading is on: every position you take on this account is copied to the follower accounts.' : 'Copy trading is on and this account follows the leader. Orders you place here in a symbol the leader trades are corrected back to the leader\'s position.', onclick: () => this.app.copyDialog() }, this.copyRole === 'leader' ? 'Copy leader' : 'Copy follower') : null,
         // Direction first: the stop loss and take profit preview lines on the chart follow it.
@@ -138,7 +148,8 @@ export class TradeUI {
     this.stats.replaceChildren(
       h('span', null, 'Net liq ', h('b', null, money(a.netliq || a.cash))),
       h('span', null, 'Realized ', h('b', { class: cls(a.realized) }, pl(a.realized))),
-      h('span', null, 'Open P/L ', h('b', { class: cls(a.unrealized) }, pl(a.unrealized))));
+      h('span', null, 'Open P/L ', h('b', { class: cls(a.unrealized) }, pl(a.unrealized))),
+      ...this.btStats());
     const tab = this.cfg.tab;
     this.tabs.replaceChildren(...(['positions', 'orders'] as const).map((t) => h('button', { class: 'tr-tab' + (tab === t ? ' on' : ''), onclick: () => { this.cfg.tab = t; this.app.save(); this.update(); } }, (t === 'positions' ? 'Positions ' : 'Orders ') + (t === 'positions' ? a.positions.length : a.orders.length))));
     const row = (cells: (string | HTMLElement)[], head = false) => h('div', { class: 'tr-row' + (head ? ' head' : '') }, cells.map((c) => h('span', null, c)));
@@ -161,11 +172,22 @@ export class TradeUI {
     if (sig !== this.revealSig) { this.revealSig = sig; this.reveal(); }
   }
 
+  /** Extra numbers for the backtest account: what it lost or made today, the drawdown limit, and why trading is blocked. */
+  private btStats(): HTMLElement[] {
+    if (this.broker.id !== 'backtest') return [];
+    const s = this.bt.status, out: HTMLElement[] = [];
+    if (this.bt.cfg.dailyLoss > 0) out.push(h('span', null, 'Day ', h('b', { class: s.dayPnl > 0 ? 'up' : s.dayPnl < 0 ? 'down' : '' }, pl(s.dayPnl)), ` of −${money(this.bt.cfg.dailyLoss).replace('−', '')}`));
+    if (s.floor != null) out.push(h('span', null, 'Fails below ', h('b', null, money(s.floor))));
+    if (s.failed) out.push(h('span', null, h('b', { class: 'down' }, 'Failed: ' + s.failed.toLowerCase())));
+    else if (s.paused) out.push(h('span', null, h('b', { class: 'down' }, 'Daily loss limit reached')));
+    return out;
+  }
+
   async submit(side: 'buy' | 'sell', over?: { type: 'limit' | 'stop'; price: number }) {
     const cell = this.app.cell, info = cell?.info, a = this.account, cfg = this.cfg;
     if (this.busy) return;
     if (!info || !a) { toast('The chart has not loaded yet.', 'error'); return; }
-    if (cell.chart.replayOn) { toast('Leave bar replay before trading.', 'error'); return; }
+    if (cell.chart.replayOn && !this.replaying) { toast('Bar replay only plays candles back. Use Backtest to trade the past on a paper account.', 'error', 7000); return; }
     const last = this.last(), tick = info.tickSize, snap = (v: number) => +(Math.round(v / tick) * tick).toFixed(10);
     const type = over ? over.type : cfg.type, price = type === 'market' ? undefined : snap(over ? over.price : this.price);
     if (type !== 'market' && !(price! > 0)) { toast('Enter an order price.', 'error'); return; }
@@ -187,7 +209,7 @@ export class TradeUI {
   /** Draggable preview of the order in the ticket: entry (limit/stop), stop loss and take profit. Nothing is sent until Buy/Sell. */
   private draft(out: TradeLine[]) {
     const cfg = this.cfg, info = this.app.cell?.info, ref = this.refPrice();
-    if (this.sent || !info || !(ref > 0) || this.app.cell.chart.replayOn) return;
+    if (this.sent || !info || !(ref > 0)) return;
     const tick = info.tickSize, dir = cfg.side === 'sell' ? -1 : 1, word = dir > 0 ? 'BUY' : 'SELL', val = (ticks: number) => pl(ticks * tick * info.pointValue * cfg.qty);
     if (cfg.type !== 'market') out.push({ key: 'd:entry', price: ref, color: DRAFT, text: `${word} ${cfg.qty} ${TYPE[cfg.type]}  not sent`, drag: true, dash: true });
     if (cfg.sl > 0) out.push({ key: 'd:sl', price: ref - dir * cfg.sl * tick, color: DRAFT_SL, text: `SL for ${word}  ${cfg.sl} ticks  ${val(-cfg.sl)}`, drag: true, dash: true });

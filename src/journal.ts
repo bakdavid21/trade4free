@@ -88,7 +88,7 @@ export class Journal {
     const saved = store.get<Partial<JData>>('journal', {});
     this.d = { ...def, ...saved, cfg: { ...def.cfg, ...(saved.cfg || {}) } };
     for (const e of this.d.execs) this.index.set(e.account + '|' + e.id, e);
-    for (const b of [app.trade.paper, app.feeds.ninja] as Broker[]) b.onExec = (e) => { this.add([e]); };
+    for (const b of [app.trade.paper, app.trade.bt, app.feeds.ninja] as Broker[]) b.onExec = (e) => { this.add([e]); };
     window.addEventListener('beforeunload', () => store.set('journal', this.d));
   }
 
@@ -117,6 +117,22 @@ export class Journal {
       if (!quiet) toast(b.ready ? `Journal synced: ${this.d.execs.length - before} new fills, ${this.d.execs.length} in total` : 'NinjaTrader is not connected; showing the trades already saved.');
     } finally { this.syncing = false; }
   }
+  private btVer = -1; private btNames = new Set<string>();
+  /** Backtest accounts are told apart by their fills (ids start with BT), so renaming the account does not mix them up. */
+  isBt(account: string): boolean {
+    if (this.btVer !== this.ver) { this.btNames = new Set(this.d.execs.filter((e) => e.id.startsWith('BT')).map((e) => e.account)); this.btVer = this.ver; }
+    return this.btNames.has(account) || account === this.app.trade.bt.cfg.name;
+  }
+  /** How many fills an account has recorded. */
+  count(account: string) { return this.d.execs.filter((e) => e.account === account).length; }
+  /** Deletes every recorded fill and note of one account (used when a backtest account is reset). */
+  removeAccount(account: string) {
+    const before = this.d.execs.length;
+    this.d.execs = this.d.execs.filter((e) => e.account !== account);
+    for (const k of [...this.index.keys()]) if (k.startsWith(account + '|')) this.index.delete(k);
+    for (const k of Object.keys(this.d.meta)) if (k.startsWith(account + '|')) delete this.d.meta[k];
+    if (this.d.execs.length !== before) { this.ver++; this.marksCache.clear(); this.save(); this.rerender(); this.app.renderAll(); }
+  }
   get trades(): Trade[] { if (this.tradesVer !== this.ver) { this.tradesCache = buildTrades(this.d.execs); this.tradesVer = this.ver; } return this.tradesCache; }
   private meta(t: Trade | string): Meta { const id = typeof t === 'string' ? t : t.id; return this.d.meta[id] || (this.d.meta[id] = {}); }
   private peek = (t: Trade): Meta => this.d.meta[t.id] || {};
@@ -138,15 +154,17 @@ export class Journal {
   /** Fills of the journal drawn on a chart of this contract. */
   marks(symbol: string | undefined): TradeMark[] {
     if (!this.d.cfg.marks || !symbol) return [];
-    let m = this.marksCache.get(symbol);
+    // A replay shows the backtest trades, a live chart the real ones; a chosen account overrides both.
+    const bt = this.app.trade.replaying, key = symbol + (bt ? '|bt' : '');
+    let m = this.marksCache.get(key);
     if (!m) {
       m = [];
       const acct = this.d.cfg.account;
       for (const t of this.trades) {
-        if (t.symbol !== symbol || (acct && t.account !== acct)) continue;
+        if (t.symbol !== symbol || (acct ? t.account !== acct : this.isBt(t.account) !== bt)) continue;
         t.fills.forEach((f, k) => m!.push({ t: f.t, price: f.price, buy: f.buy, link: k === 0 && !t.open ? { t: t.closeT, price: t.exit, win: t.net >= 0 } : undefined }));
       }
-      this.marksCache.set(symbol, m);
+      this.marksCache.set(key, m);
     }
     return m;
   }
@@ -156,6 +174,14 @@ export class Journal {
   toggle() { if (this.el) this.close(); else this.open(); }
   open() {
     if (this.el) return;
+    // Opened during a replay: show the backtest account. Opened on live charts: never leave it on a backtest account.
+    const cfg = this.d.cfg, btName = this.app.trade.bt.cfg.name;
+    if (this.app.trade.replaying) {
+      if (cfg.account !== btName) { cfg.account = btName; this.marksCache.clear(); }
+      // The calendar opens on the month of the latest backtest trade, which is rarely the current month.
+      const mine = this.trades.filter((t) => t.account === btName); if (mine.length) this.month = new Date(mine[mine.length - 1].closeT || mine[mine.length - 1].openT);
+    }
+    else if (cfg.account && this.isBt(cfg.account)) { cfg.account = ''; this.marksCache.clear(); }
     this.el = h('div', { class: 'journal' });
     document.body.append(this.el);
     document.addEventListener('keydown', this.onKey, true);
@@ -169,6 +195,7 @@ export class Journal {
   private inRange(t: Trade): boolean {
     const when = t.closeT || t.openT, now = Date.now(), r = this.d.cfg.range;
     if (this.day) return dayKey(when) === this.day;
+    if (this.isBt(this.d.cfg.account)) return true; // backtest trades carry the dates of the replay, not of today
     if (r === 'today') return dayKey(when) === dayKey(now);
     if (r === 'week') return when > now - 7 * 86400000;
     if (r === 'month') { const a = nyDate(when), b = nyDate(now); return a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth(); }
@@ -181,7 +208,8 @@ export class Journal {
   private render() {
     const el = this.el; if (!el) return;
     const cfg = this.d.cfg, scroll = el.querySelector('.jr-left')?.scrollTop || 0;
-    const acctAll = this.trades.filter((t) => !cfg.account || t.account === cfg.account);
+    const btAcct = !!cfg.account && this.isBt(cfg.account);
+    const acctAll = this.trades.filter((t) => (cfg.account ? t.account === cfg.account : !this.isBt(t.account)));
     const closedAll = acctAll.filter((t) => !t.open);
     const list = closedAll.filter((t) => this.inRange(t));
     const st = stats(list, this.peek);
@@ -190,8 +218,8 @@ export class Journal {
 
     const head = h('div', { class: 'jr-head' },
       h('b', { class: 'jr-title' }, 'Journal'),
-      h('select', { class: 'inp mini', title: 'Account', onchange: (e: any) => setCfg({ account: e.target.value }) }, h('option', { value: '', selected: !cfg.account }, 'All accounts'), this.accounts().map((a) => h('option', { value: a, selected: cfg.account === a }, a))),
-      h('div', { class: 'jr-ranges' }, ranges.map(([id, label]) => h('button', { class: 'tr-tab' + (!this.day && cfg.range === id ? ' on' : ''), onclick: () => setCfg({ range: id }) }, label)),
+      h('select', { class: 'inp mini', title: 'Account', onchange: (e: any) => setCfg({ account: e.target.value }) }, h('option', { value: '', selected: !cfg.account }, 'All accounts'), this.accounts().map((a) => h('option', { value: a, selected: cfg.account === a }, a + (this.isBt(a) ? ' (backtest)' : '')))),
+      btAcct ? h('div', { class: 'jr-ranges' }, h('span', { class: 'muted' }, 'All trades of this backtest account'), this.day ? h('button', { class: 'tr-tab on', title: 'Clear the day filter', onclick: () => { this.day = null; this.render(); } }, this.day + ' ×') : null) : h('div', { class: 'jr-ranges' }, ranges.map(([id, label]) => h('button', { class: 'tr-tab' + (!this.day && cfg.range === id ? ' on' : ''), onclick: () => setCfg({ range: id }) }, label)),
         this.day ? h('button', { class: 'tr-tab on', title: 'Clear the day filter', onclick: () => { this.day = null; this.render(); } }, this.day + ' ×') : null),
       h('div', { class: 'grow' }),
       h('label', { class: 'tr-chk', title: 'Mark entries and exits on the charts' }, h('input', { type: 'checkbox', checked: cfg.marks, onchange: (e: any) => setCfg({ marks: e.target.checked }) }), 'Trades on chart'),

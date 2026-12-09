@@ -90,7 +90,9 @@ body.resizing { user-select: none; } body.resizing canvas { pointer-events: none
 .ranges { display: flex; gap: 1px; } .clock { font-variant-numeric: tabular-nums; color: var(--text); }
 
 /* replay */
-.replay { background: var(--panel); display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex: none; }
+.replay { background: var(--panel); display: flex; align-items: center; gap: 10px; padding: 6px 12px; flex: none; flex-wrap: wrap; }
+.tr-view.tr-bt { color: var(--blue); border-color: var(--blue); }
+.dlg-text.bt .ct-state { margin-bottom: 4px; } .dlg-text.bt > p.muted { margin-top: 12px; line-height: 1.45; }
 .replay b { color: var(--blue); }
 
 /* side */

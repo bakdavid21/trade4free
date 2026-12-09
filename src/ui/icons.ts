@@ -58,6 +58,7 @@ const P: Record<string, string> = {
   phone: '<rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/>',
   bell: '<path d="M6 17V11a6 6 0 0112 0v6l2 2H4zM10 21h4"/>',
   replay: '<path d="M11 6L5 12l6 6zM19 6l-6 6 6 6z"/>',
+  backtest: '<path d="M4 12a8 8 0 108-8H8M8 4l3-3M8 4l3 3M12 8v4l3 2"/>',
   journal: '<path d="M6 3h11a2 2 0 012 2v16H8a2 2 0 01-2-2zM6 19a2 2 0 012-2h11M10 8h5M10 12h5"/>',
   splith: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>',
   splitv: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>',
