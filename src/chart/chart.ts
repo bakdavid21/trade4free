@@ -141,6 +141,10 @@ export class Chart {
   status = 'Loading…';
   extT: number | null = null;
   private mouse = { x: -1, y: -1, in: false };
+  /** Ctrl flips the magnet; remembered from the last pointer event so the preview matches the click. */
+  private ctrl = false;
+  /** Where the magnet put the point last time (screen position), for the small ring that shows it. */
+  private snapAt: { x: number; y: number } | null = null;
   private drag: any = null;
   // touch: fingers on the chart, the long-press timer, and a crosshair left standing after a long press
   private touches = new Map<number, { x: number; y: number }>();
@@ -843,12 +847,23 @@ export class Chart {
   }
   private pointAt(x: number, y: number, snapBar: boolean, e?: { ctrlKey: boolean }): DPoint {
     const m = this.main; let i = this.iOf(x); let p = this.pOf(m, clamp(y, m.top, m.top + m.h));
+    if (e) this.ctrl = !!e.ctrlKey;
     if (snapBar) i = Math.round(i);
-    const mag = this.magnet !== !!(e && e.ctrlKey), k = Math.round(i);
-    if (mag && snapBar && k >= 0 && k < this.bars.length) {
-      const b = this.bars[k]; let best = p, bd = 24;
-      for (const c of [b.o, b.h, b.l, b.c]) { const dy = Math.abs(this.yOf(m, c) - y); if (dy < bd) { bd = dy; best = c; } }
-      p = best;
+    this.snapAt = null;
+    if (this.magnet !== this.ctrl && snapBar) {
+      // The nearest high, low, open or close of any candle within reach, not only the candle straight under the cursor.
+      // Sideways distance counts one and a half times, so the candle under the cursor wins unless a neighbour is clearly nearer;
+      // wick ends win over open and close when both are about as near.
+      const R = 20, n = this.bars.length;
+      const k0 = Math.max(0, Math.round(this.iOf(x - R))), k1 = Math.min(n - 1, Math.round(this.iOf(x + R)));
+      let bd = R, bk = -1, bp = 0;
+      for (let k = k0; k <= k1; k++) {
+        const b = this.bars[k], dx = Math.abs(this.xOf(k) - x) * 1.5;
+        if (dx >= bd) continue;
+        const c = [b.h, b.l, b.o, b.c];
+        for (let j = 0; j < 4; j++) { const d = Math.hypot(dx, this.yOf(m, c[j]) - y) * (j < 2 ? 1 : 1.3); if (d < bd) { bd = d; bk = k; bp = c[j]; } }
+      }
+      if (bk >= 0) { i = bk; p = bp; this.snapAt = { x: this.xOf(bk), y: this.yOf(m, bp) }; }
     }
     const tick = this.info.tickSize;
     if (tick > 0 && snapBar) p = +(Math.round(p / tick) * tick).toFixed(this.dec + 2);
@@ -977,7 +992,7 @@ export class Chart {
     if (touch && this.touches.has(e.pointerId)) this.touches.set(e.pointerId, { x, y });
     const d = this.drag;
     if (d && d.k === 'pinch') { this.pinch(); return; }
-    this.mouse = { x, y, in: !(touch && d && d.k === 'pan') };
+    this.mouse = { x, y, in: !(touch && d && d.k === 'pan') }; this.ctrl = e.ctrlKey;
     if (d && (d.k === 'pan' || d.k === 'cross') && !d.far && Math.hypot(x - d.x0, y - d.y0) > 8) d.far = true;
     if (d && d.k !== 'cross') {
       if (d.k === 'pan') {
@@ -1112,11 +1127,18 @@ export class Chart {
     if (!this.bars.length || !this.panes.length) return;
     const H = this.cssH - this.timeH, W = this.W;
     // drawing preview
+    const handle = !!this.drag && this.drag.k === 'handle', tdef = this.tool !== 'cursor' ? toolDef(this.tool) : null;
+    if (!handle) this.snapAt = null;
     if (this.draft && this.mouse.in) {
       const def = toolDef(this.draft.type)!;
       ctx.save(); ctx.beginPath(); ctx.rect(0, this.main.top, W, this.main.h); ctx.clip();
       this.drawOne(ctx, this.view(ctx), this.draft, def.points === -1 ? undefined : this.pointAt(this.mouse.x, this.mouse.y, true));
       ctx.restore();
+    } else if (!handle && tdef && tdef.points !== -1 && this.mouse.in && this.mouse.x < W && this.mouse.y >= this.main.top && this.mouse.y <= this.main.top + this.main.h) this.pointAt(this.mouse.x, this.mouse.y, true);
+    // A small ring on the exact candle price the magnet has picked.
+    if (this.snapAt && this.mouse.in && this.snapAt.x <= W) {
+      const q = this.snapAt; ctx.save(); ctx.setLineDash([]); ctx.lineWidth = 1.5; ctx.strokeStyle = contrast(s.bg); ctx.fillStyle = s.bg;
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4.5, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
     }
     let x = -1, y = -1, i = -1;
     if (this.mouse.in && this.mouse.x < W && this.mouse.y < H && !(this.drag && this.drag.k === 'pan')) { i = Math.round(this.iOf(this.mouse.x)); x = this.xOf(i); y = this.mouse.y; }
