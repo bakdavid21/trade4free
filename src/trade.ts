@@ -24,6 +24,8 @@ export class TradeUI {
   private tabs = h('div', { class: 'tr-tabs' });
   private names = '';
   private busy = false;
+  /** An order was just sent: the preview lines step aside for the real order lines until the ticket is touched again. */
+  private sent = false;
   private revealSig = '';
 
   constructor(private app: App) {
@@ -64,7 +66,7 @@ export class TradeUI {
     cfg.sl = sl; cfg.tp = sl * 2; this.needPreset = false;
     return true;
   }
-  toggle() { this.cfg.open = !this.cfg.open; this.needPreset = this.cfg.open; if (this.cfg.open) this.preset(); this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
+  toggle() { this.sent = false; this.cfg.open = !this.cfg.open; this.needPreset = this.cfg.open; if (this.cfg.open) this.preset(); this.app.save(); this.build(); this.app.refreshTop(); this.app.renderAll(); this.reveal(); }
   /** Makes sure the order preview, positions and orders are inside the visible price range (the scale no longer re-fits by itself). */
   reveal() {
     if (!this.cfg.open) return;
@@ -75,7 +77,7 @@ export class TradeUI {
   build() {
     this.el.classList.toggle('hidden', !this.cfg.open);
     if (!this.cfg.open) return;
-    const cfg = this.cfg, b = this.broker, acct = this.account, save = () => { this.app.save(); this.app.renderAll(); this.reveal(); };
+    const cfg = this.cfg, b = this.broker, acct = this.account, save = () => { this.sent = false; this.app.save(); this.app.renderAll(); this.reveal(); };
     this.names = this.sig;
     this.el.style.height = '';
     if (!b.ready || !b.accounts.length) {
@@ -87,7 +89,7 @@ export class TradeUI {
     const num = (value: number, title: string, min: number, on: (n: number) => void, cls = '') => h('input', { class: 'inp mini tr-num ' + cls, type: 'number', min, step: 1, value, title, oninput: (e: any) => { const n = Math.round(+e.target.value); if (n >= min) { on(n); save(); } } });
     const tick = this.app.cell?.info?.tickSize || 0.01;
     if (!this.price || !isFinite(this.price)) this.price = this.last();
-    const priceInp = h('input', { class: 'inp mini tr-price' + (cfg.type === 'market' ? ' hidden' : ''), type: 'number', step: tick, value: isFinite(this.price) ? +this.price.toFixed(8) : '', title: 'Order price (or drag the preview line on the chart)', oninput: (e: any) => { this.price = +e.target.value; this.app.renderAll(); } });
+    const priceInp = h('input', { class: 'inp mini tr-price' + (cfg.type === 'market' ? ' hidden' : ''), type: 'number', step: tick, value: isFinite(this.price) ? +this.price.toFixed(8) : '', title: 'Order price (or drag the preview line on the chart)', oninput: (e: any) => { this.price = +e.target.value; this.sent = false; this.app.renderAll(); } });
     const paper = b.id === 'paper';
     const viewOnly = !paper && !this.app.feeds.ninja.orders;
     this.el.classList.toggle('view-only', viewOnly);
@@ -174,18 +176,18 @@ export class TradeUI {
     const text = `${side === 'buy' ? 'Buy' : 'Sell'} ${req.qty} ${info.symbol} ${type === 'market' ? 'at market' : `${type} @ ${f(price!)}`}` + (req.sl ? `, stop loss ${f(req.sl)}` : '') + (req.tp ? `, take profit ${f(req.tp)}` : '') + `. Account: ${a.name}.`;
     if (cfg.confirm && !(await confirmBox('Confirm order', text, side === 'buy' ? 'Buy' : 'Sell'))) return;
     this.busy = true;
-    try { const err = await this.broker.order(req); if (err) toast(err, 'error', 9000); else toast('Order sent: ' + text.split('.')[0]); }
+    try { const err = await this.broker.order(req); if (err) toast(err, 'error', 9000); else { toast('Order sent: ' + text.split('.')[0]); this.sent = true; this.app.renderAll(); } }
     finally { this.busy = false; }
   }
 
   // ------------------------------------------------------------------ chart integration
-  private setSide(s: 'buy' | 'sell') { if (this.cfg.side !== s) { this.cfg.side = s; this.app.save(); this.build(); this.reveal(); } }
+  private setSide(s: 'buy' | 'sell') { if (this.sent || this.cfg.side !== s) { this.sent = false; this.cfg.side = s; this.app.save(); this.build(); this.app.renderAll(); this.reveal(); } }
   /** Reference price of the order being prepared: the ticket price, or the last price for a market order. */
   private refPrice() { return this.cfg.type === 'market' ? this.last() : this.price; }
   /** Draggable preview of the order in the ticket: entry (limit/stop), stop loss and take profit. Nothing is sent until Buy/Sell. */
   private draft(out: TradeLine[]) {
     const cfg = this.cfg, info = this.app.cell?.info, ref = this.refPrice();
-    if (!info || !(ref > 0) || this.app.cell.chart.replayOn) return;
+    if (this.sent || !info || !(ref > 0) || this.app.cell.chart.replayOn) return;
     const tick = info.tickSize, dir = cfg.side === 'sell' ? -1 : 1, word = dir > 0 ? 'BUY' : 'SELL', val = (ticks: number) => pl(ticks * tick * info.pointValue * cfg.qty);
     if (cfg.type !== 'market') out.push({ key: 'd:entry', price: ref, color: DRAFT, text: `${word} ${cfg.qty} ${TYPE[cfg.type]}  not sent`, drag: true, dash: true });
     if (cfg.sl > 0) out.push({ key: 'd:sl', price: ref - dir * cfg.sl * tick, color: DRAFT_SL, text: `SL for ${word}  ${cfg.sl} ticks  ${val(-cfg.sl)}`, drag: true, dash: true });
