@@ -76,8 +76,8 @@ To stop trade4free, close the browser tab and the minimised "trade4free server" 
 | Change timeframe | Click a timeframe at the top, or type a number (`15`, `90s`, `2h`, `1D`) |
 | Add an indicator | **Indicators** button, or press `/` |
 | Draw | Pick a tool on the left. Double-click a drawing to change how it looks |
-| Trade | **Trade** button. Choose the account, set quantity, stop loss and take profit, click Buy or Sell |
-| Move a stop or target | Drag its line on the chart. Click the × on a line to cancel or close. Opening the trading panel puts a stop loss and take profit preview on the chart straight away, ready to drag; nothing is sent until you click Buy or Sell |
+| Trade | **Trade** button. Choose the account, pick **Buy** or **Sell** (the stop loss and take profit lines on the chart follow), set the quantity, drag the lines where you want them, then click **Place buy order** / **Place sell order** |
+| Move a stop or target | Drag its line on the chart. Click the × on a line to cancel or close. Opening the trading panel puts a stop loss and take profit preview on the chart straight away, ready to drag; nothing is sent until you click the Place order button |
 | See your trades and statistics | **Journal** button |
 | Get alerts on your phone | **Alerts** panel, phone icon (Telegram) |
 | Open the charts on your phone | Phone button (top right) |

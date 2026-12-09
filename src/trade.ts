@@ -105,14 +105,16 @@ export class TradeUI {
         h('b', { class: 'tr-sym' }, this.symbol || '—'),
         viewOnly ? h('span', { class: 'tr-view', title: 'Trading from the phone is switched off. It can be switched on in trade4free on the computer (Phone button).' }, 'View only') : null,
         this.copyRole ? h('span', { class: 'tr-view tr-copy ' + this.copyRole, title: this.copyRole === 'leader' ? 'Copy trading is on: every position you take on this account is copied to the follower accounts.' : 'Copy trading is on and this account follows the leader. Orders you place here in a symbol the leader trades are corrected back to the leader\'s position.', onclick: () => this.app.copyDialog() }, this.copyRole === 'leader' ? 'Copy leader' : 'Copy follower') : null,
+        // Direction first: the stop loss and take profit preview lines on the chart follow it.
+        h('div', { class: 'tr-side', title: 'Direction of the order you are preparing. The stop loss and take profit lines on the chart follow it.' },
+          (['buy', 'sell'] as const).map((sd) => h('button', { class: sd + (cfg.side === sd ? ' on' : ''), onclick: () => this.setSide(sd) }, sd === 'buy' ? 'Buy' : 'Sell'))),
         h('label', null, 'Qty', num(cfg.qty, 'Contracts', 1, (n) => (cfg.qty = n))),
         h('select', { class: 'inp mini', title: 'Order type', onchange: (e: any) => { cfg.type = e.target.value; save(); if (cfg.type !== 'market') { this.price = this.last(); priceInp.value = String(this.price); } priceInp.classList.toggle('hidden', cfg.type === 'market'); this.app.renderAll(); this.reveal(); } },
           (['market', 'limit', 'stop'] as const).map((t) => h('option', { value: t, selected: cfg.type === t }, t[0].toUpperCase() + t.slice(1)))),
         priceInp,
         h('label', { title: 'Stop loss distance in ticks (0 = none)' }, 'SL', num(cfg.sl, 'Stop loss in ticks, 0 = none', 0, (n) => (cfg.sl = n))),
         h('label', { title: 'Take profit distance in ticks (0 = none)' }, 'TP', num(cfg.tp, 'Take profit in ticks, 0 = none', 0, (n) => (cfg.tp = n))),
-        h('button', { class: 'tr-btn buy', onmouseenter: () => this.setSide('buy'), onclick: () => this.submit('buy') }, 'Buy'),
-        h('button', { class: 'tr-btn sell', onmouseenter: () => this.setSide('sell'), onclick: () => this.submit('sell') }, 'Sell'),
+        h('button', { class: 'tr-btn ' + cfg.side, title: 'Sends the order shown by the preview lines on the chart', onclick: () => this.submit(cfg.side) }, cfg.side === 'buy' ? 'Place buy order' : 'Place sell order'),
         h('div', { class: 'grow' }),
         h('label', { class: 'tr-chk', title: 'Ask before sending each order' }, h('input', { type: 'checkbox', checked: cfg.confirm, onchange: (e: any) => { cfg.confirm = e.target.checked; save(); } }), 'Confirm'),
         h('button', { class: 'btn small', title: 'Cancel the working orders for this symbol', onclick: () => { const a = this.account; if (a && this.symbol) this.broker.cancelAll(a.name, this.symbol); } }, 'Cancel orders'),
@@ -177,7 +179,7 @@ export class TradeUI {
   }
 
   // ------------------------------------------------------------------ chart integration
-  private setSide(s: 'buy' | 'sell') { if (this.cfg.side !== s) { this.cfg.side = s; this.app.save(); this.app.renderAll(); } }
+  private setSide(s: 'buy' | 'sell') { if (this.cfg.side !== s) { this.cfg.side = s; this.app.save(); this.build(); this.reveal(); } }
   /** Reference price of the order being prepared: the ticket price, or the last price for a market order. */
   private refPrice() { return this.cfg.type === 'market' ? this.last() : this.price; }
   /** Draggable preview of the order in the ticket: entry (limit/stop), stop loss and take profit. Nothing is sent until Buy/Sell. */
