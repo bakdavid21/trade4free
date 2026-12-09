@@ -404,7 +404,11 @@ export class App {
     const s = c.cfg.settings, tfk = c.cfg.tf, f = this.feeds;
     const b = (iconName: string, title: string, onClick: () => void, on = false) => h('button', { class: 'tbtn ico' + (on ? ' on' : ''), title, onclick: onClick }, ic(iconName, 20));
     const tfs = this.ws.favTfs.includes(tfk) ? this.ws.favTfs : [...this.ws.favTfs, tfk];
-    const tfMore: HTMLElement = h('button', { class: 'tbtn narrow', title: 'All timeframes', onclick: () => this.tfMenu(tfMore) }, ic('caret', 14));
+    // One button that shows the current timeframe and opens the whole list: a row of buttons does not fit on a phone.
+    const tfBtn: HTMLElement = h('button', { class: 'tbtn tf tf-one', title: 'Timeframe', onclick: () => menu(tfBtn, [
+      ...tfs.map((k): MenuItem => ({ label: tfLong(tfFromKey(k)), checked: k === tfk, onClick: () => this.setTf(tfFromKey(k)) })),
+      { sep: true }, { label: 'All timeframes…', onClick: () => this.tfMenu(tfBtn) },
+    ]) }, h('span', null, tfLabel(tfFromKey(tfk))), ic('caret', 14));
     const sheet = (tab: string) => { const sd = this.ws.side; if (sd.open && sd.tab === tab) sd.open = false; else { sd.open = true; sd.tab = tab; } this.refreshSide(); this.refreshTop(); };
     const drawOn = document.body.classList.contains('draw');
     const status = state === 'live' ? 'Live data from your NinjaTrader' : state === 'demo' ? 'Simulated demo data' : PHONE ? PHONE_WAIT : f.ninja.connected ? 'NinjaTrader is not logged in to a data feed' : 'Waiting for NinjaTrader';
@@ -426,7 +430,7 @@ export class App {
     ]));
     this.top.replaceChildren(
       h('button', { class: 'tbtn sym', title: 'Change symbol', onclick: () => this.symbolSearch() }, h('i', { class: 'dot ' + state }), h('span', null, rootOf(c.info?.symbol || c.cfg.symbol))),
-      h('div', { class: 'tfs' }, tfs.map((k) => h('button', { class: 'tbtn tf' + (k === tfk ? ' on' : ''), onclick: () => this.setTf(tfFromKey(k)) }, tfLabel(tfFromKey(k)))), tfMore),
+      tfBtn,
       h('div', { class: 'grow' }),
       b('fx', 'Indicators', () => this.indicatorsDialog()),
       b('pencil', 'Drawing tools', () => { document.body.classList.toggle('draw'); if (!document.body.classList.contains('draw')) this.setTool('cursor'); this.refreshTop(); for (const x of this.cells) x.chart.resize(); }, drawOn),
@@ -487,6 +491,18 @@ export class App {
         });
         kids.push(h('div', { class: 'ct-list' }, h('b', null, 'Followers'), rows.length ? rows : h('div', { class: 'empty' }, c.leader ? 'No other account is connected in NinjaTrader.' : 'Choose the leader first.')));
         if (c.leader && c.followers.length) kids.push(h('div', { class: 'ct-sum' }, c.followers.map((f) => h('div', null, h('b', null, f.name), f.qty === 1 ? ' trades exactly what you trade on the leader.' : ` trades ${f.qty} times what you trade on the leader (you trade 1, it trades ${f.qty}).`))));
+        // Accounts only show up here once NinjaTrader is connected to them, which for several logins needs a setting first.
+        const few = names.length < 2;
+        const setup = h('details', { class: 'ct-help', open: few }, h('summary', null, few ? 'Only one account shows up. How to get the others in:' : 'An account is missing from the list?'),
+          h('p', null, 'This list shows the accounts NinjaTrader is connected to right now. Several accounts under one login appear by themselves. For accounts with separate logins (for example two prop firm accounts), NinjaTrader has to be connected to all of them at once:'),
+          h('ol', null,
+            h('li', null, 'In the NinjaTrader Control Center open ', h('b', null, 'Tools → Settings'), ' (called Options in older versions).'),
+            h('li', null, 'Under ', h('b', null, 'General'), ' tick ', h('b', null, 'Multi-provider'), ', click OK and restart NinjaTrader.'),
+            h('li', null, 'Open ', h('b', null, 'Connections → configure'), ' and add one connection for each login: pick the provider on the left, click add, enter that login.'),
+            h('li', null, 'In the ', h('b', null, 'Connections'), ' menu tick every one of them, so they are all green at the same time.'),
+            h('li', null, 'Come back here: the accounts appear in the list by themselves.')),
+          h('p', null, 'To practise first, add a second simulation account: in the Control Center, on the ', h('b', null, 'Accounts'), ' tab, right-click and choose ', h('b', null, 'Add Simulation Account'), '. Connecting to different brokers at the same time can need the NinjaTrader multi-broker licence; several logins at the same provider do not.'));
+        if (local) kids.push(setup);
         kids.push(h('label', { class: 'ph-sw' }, h('input', { type: 'checkbox', checked: c.stops, disabled: !edit, onchange: (e: any) => put(c.leader, e.target.checked, picked) }),
           h('span', null, h('b', null, 'Repeat the leader\'s stop orders on the followers'), h('small', null, 'Recommended. The followers then have their own stop at the exchange, so they stay protected if this computer or NinjaTrader goes down.'))));
         const start = () => {
@@ -575,6 +591,10 @@ export class App {
             h('span', null, 'Lost the phone or shared the link by mistake? This locks it out.')));
         }
       }
+      if (r.on) kids.push(h('details', { class: 'ct-help' }, h('summary', null, 'The phone cannot open the page?'),
+        h('p', null, 'Most often Windows Firewall is blocking NinjaTrader. That happens when the Windows question about allowing NinjaTrader on the network was closed, cancelled, or could not be answered ("this setting is managed by your organization").'),
+        h('p', null, 'Fix: in the trade4free folder open ', h('b', null, 'tools'), ', right-click ', h('b', null, 'allow-phone.ps1'), ' and choose ', h('b', null, 'Run with PowerShell'), '. Approve the Windows prompt. It removes the blocking rule and allows only port 47800 from your Tailscale network.'),
+        h('p', null, 'Also check that Tailscale is switched on, on the computer and on the phone, with the same account.')));
       kids.push(h('div', { class: 'tg-hint' }, 'Tailscale (free) has to be running and signed in to the same account on this computer and on the phone. The computer has to stay on with NinjaTrader and trade4free running. The link contains the key: treat it like a password.'));
       body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[]));
     };
@@ -596,7 +616,7 @@ export class App {
           h('button', { class: 'tf-star' + (fav ? ' on' : ''), title: fav ? 'Remove from toolbar' : 'Add to toolbar', html: icon('star', 14), onclick: (e: MouseEvent) => { this.ws.favTfs = fav ? this.ws.favTfs.filter((x) => x !== k) : [...this.ws.favTfs, k]; (e.currentTarget as HTMLElement).classList.toggle('on'); this.save(); this.refreshTop(); close(); } }));
       })));
     }
-    setTimeout(() => input.focus(), 20);
+    if (!this.small) setTimeout(() => input.focus(), 20); // on a phone the keyboard would cover the list
   }
   private feedMenu(anchor: HTMLElement) {
     const f = this.feeds, set = (m: FeedMode) => { this.ws.feed = m; f.setMode(m); this.save(); this.refreshTop(); };

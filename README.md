@@ -117,7 +117,17 @@ Click the **phone button** in the top bar, switch on **Phone access** and scan t
 
 ### Copy trading
 
-Click **Copy** in the top bar, next to Trade. Choose the **leader** (the account you trade on), tick the **followers**, then press **Start copying**. Each follower trades exactly what you trade on the leader. To make one trade bigger, raise its **size ×**: 2 means double the leader's size, 3 triple.
+**First, get all your accounts into NinjaTrader.** trade4free can only copy between accounts that NinjaTrader is connected to at the same moment. Several accounts under one login show up by themselves. Accounts with separate logins (for example two prop firm accounts) need this once:
+
+1. In NinjaTrader's Control Center open **Tools → Settings** (called **Options** in older versions).
+2. Under **General** tick **Multi-provider**, click OK and restart NinjaTrader.
+3. Open **Connections → configure** and add one connection for each login: pick the provider on the left, click **add**, enter that login.
+4. In the **Connections** menu tick every one of them, so they are all green at the same time.
+5. The accounts now appear in trade4free's Copy window by themselves. The same steps are shown there under "An account is missing from the list?".
+
+To practise first, add a second simulation account: in the Control Center's **Accounts** tab, right-click and choose **Add Simulation Account**. Connecting to different brokers at the same time can need NinjaTrader's multi-broker licence; several logins at the same provider do not.
+
+**Then set up the copying.** Click **Copy** in the top bar, next to Trade. Choose the **leader** (the account you trade on), tick the **followers**, then press **Start copying**. Each follower trades exactly what you trade on the leader. To make one trade bigger, raise its **size ×**: 2 means double the leader's size, 3 triple.
 
 - Whenever the leader's position changes, each follower is brought to the same position with a market order. A follower can fill a tick or so away from the leader.
 - The leader's stop orders are repeated on the followers, so each account has its own stop at the exchange. Take profit orders are not repeated: when the leader's take profit fills, the followers close at market.
@@ -158,7 +168,7 @@ Your settings and journal are kept, because they live in the browser, not in the
 | Orders are refused with "only accepted from the trade4free app" | Open the app through the shortcut (address `localhost:5173`), not from another address |
 | The setup says NinjaTrader 8 was not found | Start NinjaTrader once so it creates its folder in Documents, then run `Install.cmd` again |
 | The phone shows "trade4free is not running on the computer" | Start trade4free on the computer with the desktop shortcut, then reload the page on the phone |
-| The phone cannot open the link | Tailscale has to be running and signed in to the same account on the computer and the phone. In the phone dialog, check that **Phone access** is on |
+| The phone cannot open the link | Tailscale has to be running and signed in to the same account on the computer and the phone. In the phone dialog, check that **Phone access** is on. If that is all fine, Windows Firewall is blocking NinjaTrader (the Windows question was cancelled, or said "this setting is managed by your organization"): in the `tools` folder right-click **allow-phone.ps1**, choose **Run with PowerShell** and approve the prompt |
 | The phone or copy trading window asks for a newer add-on | Run `Install.cmd` again, then press F5 in NinjaTrader's NinjaScript Editor |
 | Copy trading stopped by itself | The red message says why (a rejected order, a lost connection). Check every account, fix the cause, then press **Start copying** again |
 | No Telegram message arrives | Open the Telegram dialog (Alerts panel, phone icon) and press **Send test**. The bot can only write to you after you have sent it a first message in Telegram |
