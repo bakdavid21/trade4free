@@ -48,6 +48,7 @@ Open the folder and double-click **`Install.cmd`**.
 1. Start NinjaTrader and log in.
 2. In the Control Center choose **New → NinjaScript Editor**.
 3. Click once inside the editor window and press **F5**. Wait for the sound. You can close the editor.
+   If F5 does nothing (some laptops need **Fn + F5**), right-click inside the editor and choose **Compile**, or click the Compile button in the editor's toolbar.
 
 That's it. You only repeat step 3 after you update trade4free.
 
@@ -59,7 +60,7 @@ Double-click the **trade4free** shortcut on your desktop. It:
 
 1. starts NinjaTrader if it is not running (log in as usual),
 2. starts trade4free (a small minimised window; leave it open),
-3. opens trade4free in your browser at `http://localhost:5173`.
+3. opens trade4free in your default browser at `http://localhost:5173`. To use another browser, open that address in it.
 
 When NinjaTrader is connected, the badge at the top right turns green and says **NinjaTrader**. Until then the charts show simulated prices, clearly marked **DEMO DATA**.
 
@@ -189,6 +190,7 @@ Your settings and journal are kept, because they live in the browser, not in the
 |---|---|
 | The badge says **Demo data** | NinjaTrader is not running, or step 3 of the install (F5) was not done yet |
 | The badge says **NinjaTrader: not logged in** | NinjaTrader is open but not connected. Connect in NinjaTrader's **Connections** menu |
+| F5 does nothing in the NinjaScript Editor | Some laptops need **Fn + F5**. Or right-click inside the editor and choose **Compile** |
 | F5 shows errors in the NinjaScript Editor | Another script in your NinjaTrader has an error and blocks everything. The list at the bottom names the file; remove or fix that file, then press F5 again |
 | The chart says NinjaTrader did not answer | Your connection in NinjaTrader has no data for that symbol or timeframe. Try `ES` on 5 minutes |
 | The page does not open | Check that the minimised "trade4free server" window is still open. Start the shortcut again |
