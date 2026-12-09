@@ -183,6 +183,7 @@ Your settings and journal are kept, because they live in the browser, not in the
 - **Other browser tabs:** data and alarms keep running when trade4free is in a background tab. They stop if the computer sleeps or the tab is closed, so keep both awake while you rely on alerts.
 - **No advice, no warranty:** this is a tool, not financial advice. Trading futures can lose money. The software is provided as is; test on the simulator before you rely on it.
 - **Licence:** MIT, see [LICENSE](LICENSE). Free to use, change and share.
+- **Data highs and lows:** the Liquidity indicator marks the high and low of the first 1-minute candle after the US jobs report, CPI and PPI (8:30 New York time) and the FOMC decision (14:00) as **Data high** and **Data low**, on any intraday timeframe. The release dates are a built-in list that currently runs to the end of 2027 (`src/datalevels.ts`); it needs topping up once a year.
 - **Contracts roll by themselves:** a chart saved as `NQ` always loads the current front-month contract. Type a month (`NQ 03-27`) to pin one contract.
 
 ---

@@ -10,6 +10,8 @@ export interface Subscription {
   unsubscribe(): void;
   /** Older bars than the ones already delivered (empty when exhausted). */
   loadMore(): Promise<Bar[]>;
+  /** The candles of a time span, wherever it lies; null when it could not be fetched. Not offered by every feed. */
+  range?(fromMs: number, toMs: number): Promise<Bar[] | null>;
 }
 export interface Quote { symbol: string; last: number; prevClose: number; tick?: number }
 export interface Feed {
@@ -177,7 +179,7 @@ export class DemoFeed implements Feed {
 // =====================================================================
 // NinjaTrader feed: talks to the Trade4FreeBridge add-on over WebSocket.
 // =====================================================================
-interface NSub { cur?: Bar; timer?: any; id: number; symbol: string; tf: Timeframe; h: SubHandlers; n: number; earliestRaw: number; span: number; empty: number; more: Map<number, (b: Bar[]) => void>; dead: boolean }
+interface NSub { cur?: Bar; timer?: any; id: number; symbol: string; tf: Timeframe; h: SubHandlers; n: number; earliestRaw: number; span: number; empty: number; more: Map<number, (b: Bar[]) => void>; ranges: Map<number, (b: Bar[] | null) => void>; dead: boolean }
 
 const HOST = location.hostname;
 /** True when this page was opened from another device (a phone) through the bridge, not on the NinjaTrader computer. */
@@ -363,6 +365,8 @@ export class NinjaFeed implements Feed, Broker {
       }
       case 'more': {
         const s = this.subs.get(m.id); if (!s) return;
+        const rr = s.ranges.get(m.reqId);
+        if (rr) { s.ranges.delete(m.reqId); rr((m.bars as number[][]).map((b) => this.conv(b, s.tf))); return; }
         const res = s.more.get(m.reqId); if (!res) return;
         s.more.delete(m.reqId);
         const raw = (m.bars as number[][]).filter((b) => b[0] < s.earliestRaw);
@@ -389,7 +393,7 @@ export class NinjaFeed implements Feed, Broker {
     const day = 86400000;
     const span = tf.unit === 'second' ? day : tf.unit === 'minute' ? (tf.n <= 5 ? 6 * day : tf.n <= 60 ? 40 * day : 150 * day)
       : tf.unit === 'day' ? 1500 * day : tf.unit === 'week' || tf.unit === 'month' ? 6000 * day : 2 * day;
-    const s: NSub = { id: this.nextId++, symbol, tf, h, n: 0, earliestRaw: 0, span, empty: 0, more: new Map(), dead: false };
+    const s: NSub = { id: this.nextId++, symbol, tf, h, n: 0, earliestRaw: 0, span, empty: 0, more: new Map(), ranges: new Map(), dead: false };
     this.subs.set(s.id, s);
     if (this.connected) this.sendSub(s);
     return {
@@ -400,6 +404,13 @@ export class NinjaFeed implements Feed, Broker {
         s.more.set(reqId, res);
         this.send(`more|${s.id}|${reqId}|${Math.round(s.earliestRaw - s.span)}|${Math.round(s.earliestRaw)}`);
         setTimeout(() => { if (s.more.delete(reqId)) res([]); }, 20000);
+      }),
+      range: (fromMs, toMs) => new Promise<Bar[] | null>((res) => {
+        if (s.dead || !this.connected) return res(null);
+        const reqId = this.nextId++;
+        s.ranges.set(reqId, res);
+        this.send(`more|${s.id}|${reqId}|${Math.round(fromMs)}|${Math.round(toMs)}`);
+        setTimeout(() => { if (s.ranges.delete(reqId)) res(null); }, 20000);
       }),
     };
   }

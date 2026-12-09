@@ -4,8 +4,9 @@ import { Bar } from '../types';
 import { setAlpha, tradingDay, tzOffset } from '../util';
 import type { DView } from './drawings';
 import type { IndicatorInstance, InputDef } from './indicators';
+import { DataLv, dataLevels } from '../datalevels';
 
-interface Level { price: number; idx: number; from: number; side: 1 | -1; label: string; swept: number; src: 'D' | '4' | '1' | 'K' }
+interface Level { price: number; idx: number; from: number; side: 1 | -1; label: string; swept: number; src: 'D' | '4' | '1' | 'K' | 'N' }
 interface Box { name: string; color: string; a: number; z: number; hi: number; lo: number; open: boolean }
 interface Gap { top: number; bot: number; start: number; bull: boolean; inv: number; dead: number }
 interface Smt { a: number; b: number; pa: number; pb: number; bull: boolean; live?: boolean }
@@ -42,6 +43,8 @@ export const ICT_INPUTS: InputDef[] = [
   { key: 'src4', label: '4H highs / lows', type: 'bool', def: true },
   { key: 'src1', label: '1H highs / lows', type: 'bool', def: true },
   { key: 'srcK', label: 'Killzone session highs / lows', type: 'bool', def: true },
+  { key: 'srcN', label: 'Data highs / lows (first 1m candle of NFP, CPI, PPI, FOMC)', type: 'bool', def: true },
+  { key: 'dataDays', label: 'Days to keep data highs / lows', type: 'int', def: 10, min: 1, max: 40 },
   { key: 'buy', label: 'Buyside liquidity colour', type: 'color', def: '#ffffff' },
   { key: 'sell', label: 'Sellside liquidity colour', type: 'color', def: '#ffffff' },
   { key: 'lw', label: 'Line width', type: 'int', def: 1, min: 1, max: 6 },
@@ -99,6 +102,7 @@ export const ICT_INPUTS: InputDef[] = [
   { key: 'chkCol', label: 'A+ colour', type: 'color', def: '#f5b83d' },
 ];
 
+const intradayTime = (unit: string) => unit === 'second' || unit === 'minute';
 const mins = (s: string) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s || '').trim()); return m ? (+m[1] % 24) * 60 + +m[2] : 0; };
 const cache = new WeakMap<object, Data>();
 const parseAlpha = (c: string) => { const m = /rgba?\([^)]*,\s*([\d.]+)\s*\)$/.exec(c); return m && c.startsWith('rgba') ? +m[1] : 1; };
@@ -237,7 +241,7 @@ function computeSetups(bars: Bar[], i: any, step: number, tick: number, levels: 
   return res;
 }
 
-function compute(bars: Bar[], i: any, step: number, aux: Bar[] | null, tick: number): Data {
+function compute(bars: Bar[], i: any, step: number, aux: Bar[] | null, tick: number, data: DataLv[] | null = null): Data {
   const n = bars.length, N0 = Math.max(0, n - 6000), levels: Level[] = [], boxes: Box[] = [];
   const loc = (t: number) => t + tzOffset(t, i.tz);
   const need = i.liq || i.chk, inZone = new Uint8Array(n);
@@ -287,6 +291,20 @@ function compute(bars: Bar[], i: any, step: number, aux: Bar[] | null, tick: num
       }
     }
   }
+  // Data highs / lows: the first 1-minute candle after a data release, fetched separately because the chart may be on any timeframe.
+  if (need && data && data.length && step <= 3600e3 && n) {
+    const lastT = bars[n - 1].t, keep = (i.dataDays || 10) * 86400000;
+    for (const e of data) {
+      if (e.t > lastT || e.t < lastT - keep) continue;
+      // The chart candle that holds the data candle, or the first one after it.
+      let a = N0, z = n - 1;
+      while (a < z) { const m = (a + z) >> 1; if (bars[m].t + step > e.t) z = m; else a = m + 1; }
+      // A candle that began before the release also holds earlier prices, so sweeps are only judged from the next one.
+      const from = bars[a].t < e.t ? a + 1 : a;
+      levels.push({ price: e.hi, idx: a, from, side: 1, label: 'Data high', swept: -1, src: 'N' });
+      levels.push({ price: e.lo, idx: a, from, side: -1, label: 'Data low', swept: -1, src: 'N' });
+    }
+  }
   for (const l of levels) for (let x = l.from; x < n; x++) if (l.side > 0 ? bars[x].h > l.price : bars[x].l < l.price) { l.swept = x; break; }
 
   // fair value gaps
@@ -322,15 +340,15 @@ export interface IctAlert { stage: 'forming' | 'confirmed'; short: boolean; scor
  * For the background alarm. 'confirmed': the candle that just closed gave an A+ entry.
  * 'forming': the candle forming now would give one if it closed at the current price.
  */
-export function scanIct(bars: Bar[], inputs: Record<string, any>, step: number, tick: number, aux: Bar[] | null): IctAlert[] {
+export function scanIct(bars: Bar[], inputs: Record<string, any>, step: number, tick: number, aux: Bar[] | null, data: DataLv[] | null = null): IctAlert[] {
   const n = bars.length, res: IctAlert[] = [];
   if (n < 60 || !step) return res;
   const i = { ...inputs, chk: true };
   const pick = (d: Data, t: number, stage: IctAlert['stage'], src: Bar[]) => { for (const s of d.setups) if (s.aplus && s.t === t) res.push({ stage, short: s.s > 0, score: s.score, entry: s.entry, stop: s.stop, target: s.target, label: s.label, at: src[s.x0].t }); };
-  pick(compute(bars, i, step, aux, tick), n - 2, 'confirmed', bars);
+  pick(compute(bars, i, step, aux, tick, data), n - 2, 'confirmed', bars);
   // Pretend the forming candle closed here by adding an empty candle after it.
   const b = bars[n - 1], next = bars.concat({ t: b.t + step, o: b.c, h: b.c, l: b.c, c: b.c, v: 0 });
-  pick(compute(next, i, step, aux, tick), n - 1, 'forming', next);
+  pick(compute(next, i, step, aux, tick, data), n - 1, 'forming', next);
   return res;
 }
 
@@ -341,7 +359,7 @@ export function renderIct(v: DView, inst: IndicatorInstance, from: number, to: n
   if (!d) {
     // SMT needs candles that line up in time, so it is skipped on tick, range and volume charts.
     const sym = v.tf.unit === 'tick' || v.tf.unit === 'range' || v.tf.unit === 'volume' ? '' : smtSymbol(i, v.info.symbol);
-    d = compute(bars, i, step, sym && v.aux ? v.aux(sym) : null, v.info.tickSize || 0.01); cache.set(out, d);
+    d = compute(bars, i, step, sym && v.aux ? v.aux(sym) : null, v.info.tickSize || 0.01, intradayTime(v.tf.unit) ? dataLevels.get(v.info.symbol) : null); cache.set(out, d);
   }
   const last = bars[n - 1].c, tick = v.info.tickSize || 0.01;
   ctx.font = `${v.fontSize}px ${v.font}`;
@@ -385,7 +403,7 @@ export function renderIct(v: DView, inst: IndicatorInstance, from: number, to: n
 
   // liquidity levels
   if (!i.liq) return;
-  const shown = d.levels.filter((l) => i['src' + l.src]);
+  const shown = d.levels.filter((l) => (l.src === 'N' ? i.srcN !== false : i['src' + l.src]));
   let buys: Level[], sells: Level[];
   if (i.major) {
     buys = shown.filter((l) => l.side > 0 && l.swept < 0 && l.price >= last).sort((a, b) => a.price - b.price);

@@ -4,6 +4,7 @@ import type { Feed, Subscription } from './data/feeds';
 import { Bar, Timeframe, parseTf, tfKey, tfLabel, tfMs } from './types';
 import { IctAlert, scanIct, smtSymbol } from './chart/ict';
 import { beat } from './util';
+import { dataLevels } from './datalevels';
 
 interface Stream {
   key: string; symbol: string; name: string; tf: Timeframe; step: number; feed: Feed; auxSym: string;
@@ -61,7 +62,7 @@ export class SetupScanner {
     for (const s of this.streams.values()) {
       if (!s.dirty || !s.ready) continue;
       s.dirty = false;
-      for (const a of scanIct(s.bars, s.inputs, s.step, s.tick, s.aux.length ? s.aux : null)) {
+      for (const a of scanIct(s.bars, s.inputs, s.step, s.tick, s.aux.length ? s.aux : null, dataLevels.get(s.name || s.symbol))) {
         const id = `${s.key}|${a.at}|${a.short}|${a.stage}`;
         if (this.fired.has(id)) continue;
         this.fired.add(id);

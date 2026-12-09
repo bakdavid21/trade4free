@@ -4,6 +4,7 @@ import { qrSvg } from './ui/qr';
 import { Chart, ChartSettings, CHART_TYPES, DARK, LIGHT, THEMES, FONTS } from './chart/chart';
 import { INDICATORS, IndicatorInstance, SOURCES, indicatorDef, indicatorTitle, newIndicator, repairIndicator } from './chart/indicators';
 import { smtAuto, smtSymbol } from './chart/ict';
+import { dataLevels } from './datalevels';
 import type { Bar } from './types';
 import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
 import { TIMEZONES, beat, clamp, clone, debounce, download, fmtClock, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
@@ -207,6 +208,8 @@ export class App {
     nj.onRemote = () => { this.refreshTop(); this.phoneDraw?.(); this.shareLayout(); };
     nj.onLayout = (json) => this.importLayout(json);
     nj.onCopy = () => this.onCopy();
+    dataLevels.feed = () => this.feeds.active;
+    dataLevels.onChange = () => { for (const c of this.cells) c.chart.auxChanged(); };
     this.trade = new TradeUI(this);
     this.journal = new Journal(this);
     setTimeout(() => this.journal.sync(), 4000);
