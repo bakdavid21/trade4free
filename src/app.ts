@@ -141,7 +141,7 @@ class Cell {
     else c.clear(`Loading ${this.cfg.symbol} ${tfLabel(tf)}…`);
     this.sub = feed.subscribe(this.cfg.symbol, tf, {
       // History arrives again after a reconnect: refresh the candles, keep the view where it was.
-      onHistory: (bars, info) => { if (gen !== this.gen) return; const again = this.info?.symbol === info.symbol; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf, again); this.app.onInfo(this); this.app.btAttach(this); },
+      onHistory: (bars, info) => { if (gen !== this.gen) return; const again = this.info?.symbol === info.symbol; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf, again); if (!bars.length) c.note(this.app.noData(info)); this.app.onInfo(this); this.app.btAttach(this); },
       onBar: (b, isNew) => { if (gen !== this.gen) return; c.updateBar(b, isNew); if (this.info) this.app.checkAlerts(this.info.symbol, b.c); },
       onError: (msg) => { if (gen === this.gen) c.clear(msg); },
     });
@@ -1316,6 +1316,21 @@ export class App {
     box.append(h('div', { class: 'menu-title' }, 'Saved layouts'), h('button', { class: 'menu-item', onclick: async () => { close(); const n = await promptText('Layout name'); if (n) { this.tpl.layouts[n] = pure(this.ws); this.saveTpl(); toast('Layout saved'); } } }, h('span', { class: 'menu-ic', html: icon('plus', 16) }), h('span', { class: 'menu-label' }, 'Save current layout…')));
     for (const n of Object.keys(this.tpl.layouts)) box.append(h('button', { class: 'menu-item', onclick: () => { close(); const feed = this.ws.feed, wl = this.ws.watchlist; this.ws = { ...defaultWs(), ...pure(this.tpl.layouts[n]), feed, watchlist: wl }; this.stopReplay(); this.buildCells(); this.refreshTop(); this.refreshLeft(); this.refreshSide(); this.refreshBottom(); this.save(); } },
       h('span', { class: 'menu-ic' }), h('span', { class: 'menu-label' }, n), h('span', { class: 'ibtn', title: 'Delete', html: icon('x', 14), onclick: (e: Event) => { e.stopPropagation(); delete this.tpl.layouts[n]; this.saveTpl(); close(); } })));
+  }
+
+  /** Why a symbol that NinjaTrader knows has no candles: the data connection does not carry that market. Names the futures of the same market where there are any. */
+  noData(info: SymbolInfo): string {
+    const FUT: Record<string, string> = {
+      XAUUSD: 'GC or MGC (gold futures)', XAGUSD: 'SI or SIL (silver futures)', XPTUSD: 'PL (platinum futures)', XCUUSD: 'HG or MHG (copper futures)',
+      EURUSD: '6E or M6E', GBPUSD: '6B or M6B', USDJPY: '6J', AUDUSD: '6A or M6A', USDCAD: '6C', USDCHF: '6S', NZDUSD: '6N',
+      BTCUSD: 'MBT or BTC (bitcoin futures)', ETHUSD: 'MET or ETH (ether futures)',
+      NAS100: 'NQ or MNQ', US100: 'NQ or MNQ', USTEC: 'NQ or MNQ', SPX500: 'ES or MES', US500: 'ES or MES', US30: 'YM or MYM', US2000: 'RTY or M2K', USOIL: 'CL or MCL', WTI: 'CL or MCL', UKOIL: 'BZ', NATGAS: 'NG',
+    };
+    const sym = info.symbol.toUpperCase(), n = this.feeds.ninja, conn = n.conns.filter((c) => c.status === 'Connected').map((c) => c.name).join(', ');
+    if (this.feeds.isDemo) return 'No data';
+    const alt = FUT[sym.replace(/[^A-Z0-9]/g, '')];
+    const NL = String.fromCharCode(10);
+    return `No candles for ${info.symbol}.` + NL + (conn ? `Your NinjaTrader connection (${conn}) does not send data for this market.` : 'No NinjaTrader data connection is connected.') + (alt ? NL + `Try ${alt} instead.` : info.type && info.type !== 'future' ? NL + 'A futures connection only carries futures.' : '');
   }
 
   // ------------------------------------------------------------------ backtest account

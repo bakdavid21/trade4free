@@ -214,6 +214,8 @@ export class Chart {
     this.bars = this.replayOn ? older.concat(this.bars) : this.all;
     this.dataVer++; this.render();
   }
+  /** Says why the chart is empty (only shown while there are no candles). */
+  note(status: string) { this.status = status; this.render(); }
   clear(status: string) { this.replayOn = false; this.replayPicking = false; this.liveAll = null; this.all = []; this.bars = []; this.status = status; this.dataVer++; this.render(); }
 
   // ------------------------------------------------------------------ replay
@@ -491,7 +493,16 @@ export class Chart {
     const n = this.bars.length, W = this.W, H = this.cssH - this.timeH;
     ctx.font = `${s.fontSize}px ${this.font}`;
     if (!n) {
-      ctx.fillStyle = s.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(this.status || 'No data', this.cssW / 2, this.cssH / 2);
+      ctx.fillStyle = s.text; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      // The message may have several lines, and long lines wrap to the width of the chart.
+      const lines: string[] = [], maxW = Math.max(120, this.cssW - 48);
+      for (const para of (this.status || 'No data').split(String.fromCharCode(10))) {
+        let cur = '';
+        for (const w of para.split(' ')) { const next = cur ? cur + ' ' + w : w; if (cur && ctx.measureText(next).width > maxW) { lines.push(cur); cur = w; } else cur = next; }
+        lines.push(cur);
+      }
+      const lh = Math.round(s.fontSize * 1.55);
+      lines.forEach((ln, k) => ctx.fillText(ln, this.cssW / 2, this.cssH / 2 + (k - (lines.length - 1) / 2) * lh));
       this.buildLegend(); this.updateLegend(); this.octx.setTransform(1, 0, 0, 1, 0, 0); this.octx.clearRect(0, 0, this.over.width, this.over.height); return;
     }
     this.clampView();
