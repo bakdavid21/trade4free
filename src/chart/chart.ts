@@ -230,6 +230,21 @@ export class Chart {
     this.all = bars; this.ro = this.s.rightBars; this.scales = {};
     this.replayStart(idx);
   }
+  /** Backtest: puts the live candles aside and shows a message until the stretch around the backtest clock is loaded. */
+  replayHold(status: string) {
+    if (!this.liveAll) this.liveAll = this.all;
+    this.all = []; this.bars = []; this.replayOn = true; this.replayPicking = false; this.status = status; this.dataVer++; this.render();
+  }
+  /** Backtest: shows the first `count` loaded candles; `last` stands in for the newest one while that candle is unfinished. */
+  replayShow(count: number, last?: Bar) {
+    if (!this.replayOn) return;
+    count = clamp(count, 0, this.all.length);
+    this.bars = this.all.slice(0, count);
+    if (last && count) this.bars[count - 1] = last;
+    this.status = ''; this.dataVer++; this.render();
+  }
+  /** Replaces the newest replayed candle (an unfinished candle that has now finished). */
+  replayPatch(bar: Bar) { const n = this.bars.length; if (!this.replayOn || !n) return; this.bars[n - 1] = bar; this.all[n - 1] = bar; this.dataVer++; this.render(); }
   /** More candles after the end of the replayed stretch. */
   appendWindow(bars: Bar[]) {
     if (!this.liveAll || !this.all.length) return;

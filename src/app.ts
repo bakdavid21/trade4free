@@ -99,7 +99,7 @@ class Cell {
       onContext: (ev, at) => app.contextMenu(this, ev, at),
       onIndicator: (inst, act) => { if (act === 'settings') app.indicatorSettings(this, inst); else if (act === 'remove') app.removeIndicator(this, inst); else { app.pushUndo(this); inst.visible = !inst.visible; c.invalidate(inst); app.save(); app.refreshSide(); } },
       onToolDone: () => app.setTool('cursor', true),
-      onReplayPick: (i) => { app.trade.bt.end(); app.btOn = false; c.replayStart(i); app.refreshReplay(); app.trade.build(); },
+      onReplayPick: (i) => { if (app.btOn) return; c.replayStart(i); app.refreshReplay(); },
       onEditText: (d) => app.editText(this, d),
       onDrawingSettings: (d) => app.drawingSettings(this, d),
       onSymbolClick: () => { app.activate(this.idx); app.symbolSearch(); },
@@ -141,7 +141,7 @@ class Cell {
     else c.clear(`Loading ${this.cfg.symbol} ${tfLabel(tf)}…`);
     this.sub = feed.subscribe(this.cfg.symbol, tf, {
       // History arrives again after a reconnect: refresh the candles, keep the view where it was.
-      onHistory: (bars, info) => { if (gen !== this.gen) return; const again = this.info?.symbol === info.symbol; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf, again); this.app.onInfo(this); },
+      onHistory: (bars, info) => { if (gen !== this.gen) return; const again = this.info?.symbol === info.symbol; this.info = info; c.drawings = this.app.drawingsFor(info.symbol); c.setData(bars, info, tf, again); this.app.onInfo(this); this.app.btAttach(this); },
       onBar: (b, isNew) => { if (gen !== this.gen) return; c.updateBar(b, isNew); if (this.info) this.app.checkAlerts(this.info.symbol, b.c); },
       onError: (msg) => { if (gen === this.gen) c.clear(msg); },
     });
@@ -155,11 +155,13 @@ class Cell {
         // Replay of a past stretch: older candles come from before that stretch, not from before the live chart.
         const first = c.all.length ? c.all[0].t : 0, n = c.all.length;
         const b = first && this.sub.range ? await this.sub.range(first - this.span(1500) * this.backTry, first - 1) : null;
-        if (gen === this.gen && b && c.windowed) { c.prepend(b); this.backTry = c.all.length > n ? 1 : Math.min(8, this.backTry * 2); }
+        if (gen === this.gen && b && c.windowed) { c.prepend(b); this.backTry = c.all.length > n ? 1 : Math.min(8, this.backTry * 2); this.app.btShow(this); }
       } else { const bars = await this.sub.loadMore(); if (gen === this.gen) this.chart.prepend(bars); }
     } finally { this.loadingMore = false; }
   }
-  private backTry = 1; private extending = false;
+  private backTry = 1; extending = false;
+  /** Backtest: the candles of this chart have run out (the clock reached today). */
+  ended = false;
   /** The time span that holds about `n` candles of this chart (whole days, as NinjaTrader delivers history by the day). */
   span(n: number): number { return Math.max(1, Math.ceil((n * (this.chart.step || 60000)) / 82800000)) * 86400000; }
   /** Replay of a past stretch: fetches the candles that follow it. False when there are none (the replay has reached today). */
@@ -206,7 +208,16 @@ export class App {
   private quotes = new Map<string, { last: number; prev: number; tick: number; un: () => void }>();
   private replayTimer: any = null; private replaySpeed = 2; private replayInfo = h('span', { class: 'muted' });
   /** A backtest is running: the replay trades the backtest account. A plain bar replay only plays candles back. */
-  btOn = false; private clip: Drawing | null = null;
+  btOn = false;
+  /** The backtest clock: every chart in the layout shows what had happened by this moment. */
+  btT = 0;
+  /** Each chart's place in the backtest: how many of its loaded candles are shown, and whether the newest is an unfinished one. */
+  private btView = new Map<Cell, { state: 'loading' | 'ready' | 'failed'; count: number; partial: boolean }>();
+  /** One-minute candles per symbol: they fill the account's orders and build unfinished candles of higher timeframes. */
+  private btFine = new Map<string, { sub: Subscription | null; bars: Bar[]; from: number; to: number; loading: boolean; failed: boolean }>();
+  private btInfo = new Map<string, SymbolInfo>();
+  /** Up to which moment the account has seen each symbol's candles. */
+  private btFed = new Map<string, number>(); private clip: Drawing | null = null;
   /** Narrow or touch screen: one chart, panels as sheets, bigger buttons. */
   private mq = matchMedia('(max-width: 760px), (pointer: coarse) and (max-width: 960px)');
   get small() { return this.mq.matches; }
@@ -347,7 +358,7 @@ export class App {
     this.relayout();
   }
   toggleMax() { if (this.cells.length < 2) return; this.ws.max = !this.ws.max; this.grid.classList.toggle('max', this.ws.max); this.save(); }
-  private relayout() { this.stopReplay(); this.buildCells(); this.refreshTop(); this.refreshSide(); this.refreshBottom(); this.trade.update(); this.save(); }
+  private relayout() { if (this.btOn) { clearInterval(this.replayTimer); this.replayTimer = null; } else this.stopReplay(); this.buildCells(); for (const k of [...this.btView.keys()]) if (!this.cells.includes(k)) this.btView.delete(k); this.refreshTop(); this.refreshSide(); this.refreshBottom(); this.trade.update(); this.save(); }
   private markActive() { this.cells.forEach((c, i) => c.el.classList.toggle('active', i === this.ws.active)); }
   activate(i: number) {
     if (i === this.ws.active) return;
@@ -365,13 +376,14 @@ export class App {
   setSymbol(sym: string, cell = this.cell) {
     sym = sym.trim().toUpperCase(); if (!sym) return;
     const targets = this.ws.sync.symbol ? this.cells : [cell];
-    for (const c of targets) { c.cfg.symbol = sym; c.chart.replayOn = false; c.load(); }
+    for (const c of targets) { c.cfg.symbol = sym; c.chart.replayOn = false; this.btView.delete(c); c.load(); }
     if (this.small) this.ws.side.open = false;
     this.refreshTop(); this.refreshSide(); this.refreshReplay(); this.save();
   }
   setTf(tf: Timeframe, cell = this.cell) {
+    if (this.btOn && !this.btCan(tf)) { toast('During a backtest the charts can use second, minute and hour timeframes.', 'error', 7000); return; }
     const targets = this.ws.sync.interval ? this.cells : [cell];
-    for (const c of targets) { c.cfg.tf = tfKey(tf); c.load(); }
+    for (const c of targets) { c.cfg.tf = tfKey(tf); this.btView.delete(c); c.load(); }
     this.refreshTop(); this.refreshReplay(); this.save();
   }
   setLayout(id: string, spec?: Spec) { this.ws.layout = id; this.ws.tree = toTree(spec ?? (LAYOUTS.find((l) => l.id === id) || LAYOUTS[0]).spec); this.ws.max = false; this.relayout(); }
@@ -1349,14 +1361,14 @@ export class App {
     draw();
     // Where the backtest starts: the active chart, at a date and time of your choosing.
     const cell = this.cell, local = (t: number) => new Date(t - new Date(t).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    const cur = this.btOn && cell.chart.bars.length ? cell.chart.bars[cell.chart.bars.length - 1].t : store.get<number>('btStart', 0) || Date.now() - 7 * 86400000;
+    const cur = this.btOn ? this.btT : store.get<number>('btStart', 0) || Date.now() - 7 * 86400000;
     const when = h('input', { class: 'inp', type: 'datetime-local', value: local(cur), max: local(Date.now()), title: 'In the time zone of this computer' }) as HTMLInputElement;
     const start = () => { const t = new Date(when.value).getTime(); if (!isFinite(t)) { toast('Choose a start date and time.', 'error'); return false; } this.replayGoto(t); return true; };
     const session = h('div', { class: 'form' },
       h('div', { class: 'f-section wide' }, 'Session'),
-      h('label', { class: 'f-label' }, 'Chart'), h('div', { class: 'f-ctl' }, h('b', null, `${cell.info?.symbol || cell.cfg.symbol}, ${tfLabel(cell.tf)} chart`)),
+      h('label', { class: 'f-label' }, this.btOn ? 'Active chart' : 'Starts on'), h('div', { class: 'f-ctl' }, h('b', null, `${cell.info?.symbol || cell.cfg.symbol}, ${tfLabel(cell.tf)} chart`)),
       h('label', { class: 'f-label' }, this.btOn ? 'Jump to date and time' : 'Start at date and time'), h('div', { class: 'f-ctl' }, when));
-    body.append(state, session, f, h('p', { class: 'muted' }, 'The backtest runs on the active chart, so choose the symbol and timeframe before you start. Minute charts reach back several years, second charts some months. This account only exists in a backtest. Its orders are filled from the replayed candles and never reach NinjaTrader. Its trades are kept in the journal under this name, apart from your real trades. A candle shows only its open, high, low and close, so fills inside one candle are an estimate: one-minute candles give the most exact results.'));
+    body.append(state, session, f, h('p', { class: 'muted' }, 'Every chart in the layout follows the backtest, and you can change symbol, timeframe and layout while it runs; the active chart sets the size of a step. Minute charts reach back several years, second charts some months. This account only exists in a backtest. Its orders are filled from the replayed candles and never reach NinjaTrader. Its trades are kept in the journal under this name, apart from your real trades. A candle shows only its open, high, low and close, so fills inside one candle are an estimate: one-minute candles give the most exact results.'));
     dialog(this.btOn ? 'Backtest settings' : 'Backtest', body, [
       { label: 'Reset account', danger: true, left: true, onClick: () => {
         const n = this.journal.count(bt.cfg.name);
@@ -1377,63 +1389,184 @@ export class App {
   }
   stopReplay() {
     clearInterval(this.replayTimer); this.replayTimer = null;
-    this.trade?.bt.end(); this.btOn = false;
+    this.trade?.bt.end(); this.btOn = false; this.btT = 0;
+    for (const f of this.btFine.values()) f.sub?.unsubscribe();
+    this.btFine.clear(); this.btView.clear(); this.btInfo.clear(); this.btFed.clear();
     for (const c of this.cells) if (c.chart.replayOn || c.chart.replayPicking) c.chart.replayStop();
     this.refreshReplay(); this.refreshTop(); this.trade?.build();
   }
-  /** Hands the newest replayed candle to the backtest account. */
-  btFeed(cell: Cell, first: boolean) { const c = cell.chart; if (this.btOn && c.replayOn && cell.info && c.bars.length) this.trade.bt.feed(cell.info, c.bars[c.bars.length - 1], first); }
-  /** One candle forward in the replay; the backtest account fills its orders from that candle. */
+  /** One candle forward: in a backtest every chart moves with the clock, in a plain replay just this chart. */
   replayAdvance(): boolean {
-    const cell = this.cell, c = cell.chart;
-    if (!c.replayOn) return false;
-    if (c.windowed && c.all.length - c.bars.length < 300) cell.extend();
-    if (!c.replayStep()) return false;
-    this.btFeed(cell, false); this.replayNote();
+    if (this.btOn) return this.btStep();
+    const c = this.chart;
+    if (!c.replayOn || !c.replayStep()) return false;
+    this.replayNote();
     return true;
   }
   private replayNote() {
-    const c = this.chart;
-    this.replayInfo.textContent = c.replayPicking ? 'Click a bar to start' : c.bars.length ? fmtDateTime(c.bars[c.bars.length - 1].t, this.cell.cfg.settings.timezone || 'local', false) : '';
+    const c = this.chart, zone = this.cell.cfg.settings.timezone || 'local';
+    this.replayInfo.textContent = this.btOn ? fmtDateTime(this.btT, zone, false) : c.replayPicking ? 'Click a bar to start' : c.bars.length ? fmtDateTime(c.bars[c.bars.length - 1].t, zone, false) : '';
   }
-  /** Starts the replay at a date and time, loading that stretch of history from NinjaTrader. */
+
+  // ------------------------------------------------------------------ backtest session
+  // One clock (btT). Every chart in the layout shows its candles up to the clock; a candle that has not finished by then is
+  // built from one-minute candles, so nothing of the future shows. The active chart sets the size of a step.
+  private btCan(tf: Timeframe) { return tf.unit === 'second' || tf.unit === 'minute'; }
+  /** Starts a backtest at a date and time (or moves a running one there, which closes what is open). */
   async replayGoto(t: number) {
-    const cell = this.cell, c = cell.chart, sub = cell.sub;
+    const cell = this.cell;
     if (!(t > 0)) return;
-    if (!sub || !sub.range || !tfMs(c.tf)) { toast('Starting at a date needs NinjaTrader data and a time based chart (seconds, minutes, hours or days).', 'error', 8000); return; }
+    if (!cell.sub || !cell.sub.range) { toast('A backtest needs NinjaTrader data. Connect NinjaTrader first.', 'error', 8000); return; }
+    if (!this.btCan(cell.tf)) { toast('A backtest runs on second, minute and hour charts. Change the timeframe of the active chart first.', 'error', 8000); return; }
     if (t > Date.now()) { toast('That date is in the future.', 'error'); return; }
-    clearInterval(this.replayTimer); this.replayTimer = null;
-    this.trade.bt.end(); this.btOn = false;
-    toast('Loading the candles around that date…');
+    this.stopReplay();
+    this.btOn = true; this.btT = Math.floor(t / 60000) * 60000; store.set('btStart', t);
+    for (const c of this.cells) this.btAttach(c);
+    this.refreshReplay(); this.refreshTop(); this.trade.build();
+  }
+  /** Puts a chart on the backtest clock. Called for every chart when the backtest starts, and again whenever a chart has loaded
+   *  another symbol or timeframe: its live candles are put aside and the stretch around the clock is loaded instead. */
+  btAttach(cell: Cell) {
+    if (!this.btOn) return;
+    const c = cell.chart, v = { state: 'loading' as 'loading' | 'ready' | 'failed', count: 0, partial: false };
+    this.btView.set(cell, v); cell.ended = false;
+    if (!cell.info || !cell.sub) return; // still loading its live candles: called again when they arrive
+    if (!this.btCan(cell.tf) || !cell.sub.range) { v.state = 'failed'; c.replayHold('This timeframe cannot be shown during a backtest. Choose a second, minute or hour timeframe.'); return; }
+    c.replayHold(`Loading ${cell.info.symbol} ${tfLabel(cell.tf)} at the backtest date…`);
+    this.btInfo.set(cell.info.symbol, cell.info);
+    this.btLoad(cell, v);
+  }
+  private async btLoad(cell: Cell, v: { state: 'loading' | 'ready' | 'failed'; count: number; partial: boolean }) {
+    const c = cell.chart, sub = cell.sub!, info = cell.info!;
     let bars: Bar[] | null = null, past = 0;
     // A weekend or holiday just before the date leaves too little to look back on, so widen once.
     for (const k of [1, 4]) {
-      bars = await sub.range(t - cell.span(2500) * k, t + cell.span(1500));
-      if (cell.sub !== sub) return;
-      past = bars ? bars.filter((b) => b.t <= t).length : 0;
+      bars = await sub.range!(this.btT - cell.span(2500) * k, this.btT + cell.span(1500));
+      if (!this.btOn || cell.sub !== sub || this.btView.get(cell) !== v) return;
+      past = bars ? bars.filter((b) => b.t < this.btT).length : 0;
       if (past >= 200) break;
     }
-    if (!bars || bars.length < 10 || past < 2) { toast('NinjaTrader has no candles around that date on this timeframe. Try a higher timeframe: second charts reach back some months, minute charts several years.', 'error', 10000); return; }
-    c.replayWindow(bars, past - 1); this.btOn = true; store.set('btStart', t);
-    this.btFeed(cell, true); this.refreshReplay(); this.refreshTop(); this.trade.build();
+    if (!bars || past < 2) {
+      v.state = 'failed';
+      const msg = `NinjaTrader has no ${tfLabel(cell.tf)} candles of ${info.symbol} for this date. Second charts reach back some months, minute charts several years.`;
+      c.replayHold(msg); if (cell === this.cell) toast(msg, 'error', 10000);
+      return;
+    }
+    c.replayWindow(bars, 1);
+    v.state = 'ready';
+    this.btFineNeed(info.symbol);
+    this.btShow(cell);
+    // The account needs a price for a symbol it has not seen yet.
+    if (!this.btFed.has(info.symbol) && c.bars.length) { this.trade.bt.feed(info, c.bars[c.bars.length - 1], true); this.btFed.set(info.symbol, this.btT); }
+    this.replayNote(); this.trade.update();
+  }
+  /** Shows a chart as it stood at the backtest clock. */
+  btShow(cell: Cell) {
+    const v = this.btView.get(cell), c = cell.chart;
+    if (!this.btOn || !v || v.state !== 'ready' || !c.windowed || !cell.info) return;
+    const T = this.btT, a = c.all, step = tfMs(cell.tf);
+    let lo = 0, hi = a.length - 1, p = -1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (a[m].t < T) { p = m; lo = m + 1; } else hi = m - 1; }
+    if (p < 1) return;
+    const end = Math.min(a[p].t + step, p + 1 < a.length ? a[p + 1].t : Infinity);
+    let count = p + 1, last: Bar | undefined;
+    v.partial = false;
+    if (end > T) {
+      // This candle has not finished by the clock: show only what one-minute candles say had happened in it so far.
+      const seen = step > 60000 ? this.btFineGet(cell.info.symbol, a[p].t, T) : null;
+      if (seen && seen.length) {
+        last = { t: a[p].t, o: seen[0].o, h: -Infinity, l: Infinity, c: seen[seen.length - 1].c, v: 0 };
+        for (const b of seen) { if (b.h > last.h) last.h = b.h; if (b.l < last.l) last.l = b.l; last.v += b.v; }
+        v.partial = true;
+      } else count = p;
+    }
+    v.count = count; c.replayShow(count, last);
+    if (a.length - p < 300 && !cell.ended) cell.extend().then((ok) => { if (!ok && !cell.extending && a.length - v.count < 2) cell.ended = true; });
+  }
+  /** The one-minute candles of a symbol that lie wholly inside a time span; null while they are not loaded. */
+  private btFineGet(symbol: string, from: number, to: number): Bar[] | null {
+    const f = this.btFine.get(symbol);
+    if (!f || !f.bars.length || f.from > from || f.to < to) return null;
+    return f.bars.filter((b) => b.t >= from && b.t + 60000 <= to);
+  }
+  /** Makes sure the one-minute candles of a symbol are loaded around the clock, and some days ahead of it. */
+  private btFineNeed(symbol: string) {
+    const day = 86400000, T = this.btT;
+    let f = this.btFine.get(symbol);
+    const ask = (e: NonNullable<typeof f>, from: number, to: number, merge: boolean) => {
+      if (!e.sub || !e.sub.range) { e.failed = true; e.loading = false; return; }
+      e.loading = true;
+      e.sub.range(from, to).then((b) => {
+        if (this.btFine.get(symbol) !== e) return;
+        e.loading = false;
+        if (!b) { e.failed = true; return; }
+        if (merge && e.bars.length) { const last = e.bars[e.bars.length - 1].t; for (const x of b) if (x.t > last) e.bars.push(x); e.to = to; }
+        else { e.bars = b; e.from = from; e.to = to; }
+        e.failed = false;
+        for (const c of this.cells) if (c.info?.symbol === symbol) this.btShow(c);
+      });
+    };
+    if (!f) {
+      const e = { sub: null as Subscription | null, bars: [] as Bar[], from: 0, to: 0, loading: true, failed: false };
+      this.btFine.set(symbol, e);
+      let asked = false;
+      e.sub = this.feeds.active.subscribe(symbol, { unit: 'minute', n: 1 }, {
+        onHistory: () => { if (asked || this.btFine.get(symbol) !== e) return; asked = true; ask(e, this.btT - 2 * day, this.btT + 4 * day, false); },
+        onBar: () => {}, onError: () => { e.failed = true; e.loading = false; },
+      });
+      return;
+    }
+    if (f.loading) return;
+    if (T < f.from + day / 2 || T > f.to) ask(f, T - 2 * day, T + 4 * day, false);
+    else if (T > f.to - day) ask(f, f.to - day, f.to + 5 * day, true);
+  }
+  /** One step of the backtest: the clock moves to the end of the active chart's next candle, the account sees what happened
+   *  in between (one-minute candles where there are any), and every chart is redrawn at the new clock. */
+  private btStep(): boolean {
+    const d = this.cell, v = this.btView.get(d), c = d.chart, bt = this.trade.bt;
+    if (!v || v.state === 'loading') return true; // the active chart is still loading: wait, keep playing
+    if (v.state !== 'ready' || !d.info) return false;
+    const a = c.all, step = tfMs(d.tf), T = this.btT, sym = d.info.symbol;
+    const idx = v.partial ? v.count - 1 : v.count;
+    if (idx >= a.length) { if (d.ended) return false; d.extend().then((ok) => { if (!ok) d.ended = true; }); return true; }
+    let T2 = Math.min(a[idx].t + step, idx + 1 < a.length ? a[idx + 1].t : Infinity);
+    if (!(T2 > T)) T2 = T + step;
+    const fedTo = this.btFed.get(sym) ?? T, f = this.btFine.get(sym);
+    const fine = step >= 60000 ? this.btFineGet(sym, fedTo, T2) : null, whole = !v.partial && a[idx].t >= fedTo;
+    // Part of this candle has been seen already and its one-minute candles are still on their way: wait for them.
+    if (!fine && !whole && !(f && f.failed)) { this.btFineNeed(sym); return true; }
+    this.btT = T2;
+    let fed = false;
+    if (fine && fine.length) { for (const b of fine) bt.feed(d.info, b, false); fed = true; }
+    else if (whole) { bt.feed(d.info, a[idx], false); fed = true; }
+    this.btFed.set(sym, T2);
+    for (const [s2, info] of this.btInfo) {
+      if (s2 === sym) continue;
+      const fb = this.btFineGet(s2, this.btFed.get(s2) ?? T, T2);
+      if (fb && fb.length) { for (const b of fb) bt.feed(info, b, false); this.btFed.set(s2, fb[fb.length - 1].t + 60000); }
+    }
+    for (const cell of this.cells) this.btShow(cell);
+    // No candle reached the account for the active symbol (a quiet minute): at least keep its price in step with the chart.
+    if (!fed && c.bars.length) bt.feed(d.info, c.bars[c.bars.length - 1], true);
+    for (const s2 of this.btInfo.keys()) this.btFineNeed(s2);
+    this.replayNote();
+    return true;
   }
   refreshReplay() {
-    const c = this.chart, on = c.replayOn || c.replayPicking;
-    // No chart is replaying any more (symbol or timeframe changed, layout rebuilt): the backtest session is over.
-    if (this.trade && !this.cells.some((x) => x.chart.replayOn)) { this.trade.bt.end(); this.btOn = false; }
+    const c = this.chart, on = this.btOn || c.replayOn || c.replayPicking;
     this.replayBar.classList.toggle('hidden', !on);
     if (!on) { clearInterval(this.replayTimer); this.replayTimer = null; return; }
     const playing = !!this.replayTimer;
-    const play = () => { if (this.replayTimer) { clearInterval(this.replayTimer); this.replayTimer = null; } else if (c.replayOn) this.replayTimer = setInterval(() => { if (!this.replayAdvance()) { clearInterval(this.replayTimer); this.replayTimer = null; this.refreshReplay(); } }, 1000 / this.replaySpeed); this.refreshReplay(); };
+    const play = () => { if (this.replayTimer) { clearInterval(this.replayTimer); this.replayTimer = null; } else if (c.replayOn || this.btOn) this.replayTimer = setInterval(() => { if (!this.replayAdvance()) { clearInterval(this.replayTimer); this.replayTimer = null; this.refreshReplay(); } }, 1000 / this.replaySpeed); this.refreshReplay(); };
     const controls = [
-      h('button', { class: 'ibtn', title: playing ? 'Pause' : 'Play', disabled: !c.replayOn, html: icon(playing ? 'pause' : 'play', 16), onclick: play }),
-      h('button', { class: 'ibtn', title: 'Forward one bar (→)', disabled: !c.replayOn, html: icon('step', 16), onclick: () => this.replayAdvance() }),
+      h('button', { class: 'ibtn', title: playing ? 'Pause' : 'Play', disabled: !(c.replayOn || this.btOn), html: icon(playing ? 'pause' : 'play', 16), onclick: play }),
+      h('button', { class: 'ibtn', title: 'Forward one bar (→)', disabled: !(c.replayOn || this.btOn), html: icon('step', 16), onclick: () => this.replayAdvance() }),
       h('select', { class: 'inp mini', title: 'Speed', onchange: (e: any) => { this.replaySpeed = +e.target.value; if (this.replayTimer) { play(); play(); } } }, [0.5, 1, 2, 5, 10, 25].map((n) => h('option', { value: n, selected: n === this.replaySpeed }, n + ' bars/s'))),
       this.replayInfo];
     if (this.btOn) this.replayBar.replaceChildren(
       h('b', null, 'Backtest'), ...controls,
       h('div', { class: 'grow' }),
-      this.ws.trade.open ? null : h('button', { class: 'btn small', title: 'Open the trading panel to place backtest orders', onclick: () => this.trade.toggle() }, 'Trade'),
+      this.ws.trade.open ? '' : h('button', { class: 'btn small', title: 'Open the trading panel to place backtest orders', onclick: () => this.trade.toggle() }, 'Trade'),
       h('button', { class: 'btn small', title: 'Start date, balance, commissions, slippage and rules', onclick: () => this.backtestDialog() }, 'Backtest settings'),
       h('button', { class: 'btn small', onclick: () => this.stopReplay() }, 'End backtest'));
     else this.replayBar.replaceChildren(

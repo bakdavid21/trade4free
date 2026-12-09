@@ -227,7 +227,7 @@ export class BacktestBroker implements Broker {
     const a = this.a, st = this.st, s = this.syms.get(r.symbol), qty = Math.round(r.qty);
     if (st.failed) return `This backtest account has failed (${st.failed.toLowerCase()}). Reset it in the backtest account settings.`;
     if (st.paused) return 'Daily loss limit reached. Trading resumes on the next trading day of the replay.';
-    if (!s) return 'Start the replay on this chart first.';
+    if (!s) return 'This chart has not loaded the backtest date yet. Try again in a moment.';
     if (!(qty >= 1) || qty > 500) return 'Quantity must be between 1 and 500.';
     if (r.type !== 'market' && !(r.price! > 0)) return 'A price is required.';
     if (this.cfg.maxQty > 0) {

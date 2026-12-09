@@ -121,7 +121,7 @@ A backtest plays a past day back candle by candle while the trading panel trades
 
 **How far back?** As far as your NinjaTrader data goes. With a typical futures connection, minute charts reach back several years, second charts some months, daily charts ten years or more. Far-back prices of a futures contract are joined from older contracts by NinjaTrader, so the absolute price level is shifted while the moves in points are right.
 
-**Good to know:** a candle only shows its open, high, low and close, so what happened inside one candle is an estimate. Backtest on one-minute candles (or seconds) for the most exact fills. Changing the symbol or timeframe ends the backtest and closes any open backtest position at the last replayed price.
+**Good to know:** a candle only shows its open, high, low and close, so what happened inside one candle is an estimate. Backtest on one-minute candles (or seconds) for the most exact fills. **Several charts, other symbols, other timeframes.** Every chart in your layout follows the backtest clock, so you can keep NQ next to ES, or a 1-minute chart next to a 15-minute one. While the backtest runs you can change the symbol, the timeframe (second, minute and hour charts) and the layout: each chart reloads at the same moment, and your positions and orders stay, also for a symbol that is no longer on screen. The active chart sets the size of a step. A candle that has not finished by the clock is shown only as far as it had got, so nothing of the future shows. Orders are filled from one-minute candles whenever NinjaTrader has them, whatever timeframe you are looking at.
 
 ### The journal
 

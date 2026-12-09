@@ -39,7 +39,7 @@ export class TradeUI {
   }
   get cfg(): TradeCfg { return this.app.ws.trade; }
   /** A backtest is running on the active chart (a plain bar replay does not trade). */
-  get replaying(): boolean { return this.app.btOn && !!this.app.cell?.chart.replayOn; }
+  get replaying(): boolean { return this.app.btOn; }
   get broker(): Broker { return this.replaying ? this.bt : this.app.feeds.isDemo ? this.paper : this.app.feeds.ninja; }
   /** The chosen account; never silently falls back to a live account. */
   get account(): TAccount | undefined {
@@ -56,7 +56,7 @@ export class TradeUI {
   }
   private get sig() { const b = this.broker; return b.id + '#' + b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole; }
   /** The candles the order ticket goes by: in a replay only the ones replayed so far. */
-  private bars() { const c = this.app.cell?.chart; return c ? (this.replaying ? c.bars : c.all) : undefined; }
+  private bars() { const c = this.app.cell?.chart; return c ? (c.replayOn ? c.bars : c.all) : undefined; }
   private last(): number { const b = this.bars(); return b && b.length ? b[b.length - 1].c : NaN; }
   private fmt(v: number, tick: number) { return fmtNum(v, decimalsFor(tick)); }
 
@@ -187,6 +187,7 @@ export class TradeUI {
     const cell = this.app.cell, info = cell?.info, a = this.account, cfg = this.cfg;
     if (this.busy) return;
     if (!info || !a) { toast('The chart has not loaded yet.', 'error'); return; }
+    if (this.replaying && (!cell.chart.replayOn || !cell.chart.bars.length)) { toast('This chart is still loading the backtest date. Try again in a moment.', 'error'); return; }
     if (cell.chart.replayOn && !this.replaying) { toast('Bar replay only plays candles back. Use Backtest to trade the past on a paper account.', 'error', 7000); return; }
     const last = this.last(), tick = info.tickSize, snap = (v: number) => +(Math.round(v / tick) * tick).toFixed(10);
     const type = over ? over.type : cfg.type, price = type === 'market' ? undefined : snap(over ? over.price : this.price);
