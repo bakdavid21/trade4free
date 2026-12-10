@@ -124,7 +124,7 @@ class Cell {
     const changed = () => setTimeout(() => { if (gen === this.gen && this.aux.get(sym) === o) c.auxChanged(); }, 0);
     o.sub = this.app.feeds.active.subscribe(sym, this.tf, {
       onHistory: (bars) => { if (gen !== this.gen) return; o.bars = bars.slice(); changed(); },
-      onBar: (b) => { if (gen !== this.gen) return; const n = o.bars.length; if (n && o.bars[n - 1].t === b.t) o.bars[n - 1] = b; else if (!n || b.t > o.bars[n - 1].t) { o.bars.push(b); changed(); } },
+      onBar: (b) => { if (gen !== this.gen) return; const n = o.bars.length; if (n && o.bars[n - 1].t === b.t) o.bars[n - 1] = b; else if (!n || b.t > o.bars[n - 1].t) { o.bars.push(b); changed(); } else { let k = n - 1; while (k >= 0 && k > n - 3000 && o.bars[k].t > b.t) k--; if (k >= 0 && o.bars[k].t === b.t) o.bars[k] = b; else if (k > n - 3000) { o.bars.splice(k + 1, 0, b); changed(); } } },
       onError: () => {},
     });
     return null;

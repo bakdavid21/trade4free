@@ -199,7 +199,15 @@ export class Chart {
     // Second and minute bars have stable open times, so match on time: live ticks may open a bar before the feed confirms it.
     if (n && (this.tf.unit === 'second' || this.tf.unit === 'minute')) {
       if (bar.t > a[n - 1].t) isNew = true;
-      else { for (let k = n - 1; k >= Math.max(0, n - 4); k--) if (a[k].t === bar.t) { a[k] = bar; break; } isNew = false; if (bar.t < a[n - 1].t) { if (!this.replayOn) { this.dataVer++; this.render(); } return; } }
+      else {
+        // An older candle: replace it, or put it in its place when the chart never had it (data paused for a few minutes and
+        // a live tick opened a newer candle first). Without this the candles in between would be lost and leave a gap.
+        let k = n - 1; while (k >= 0 && k > n - 3000 && a[k].t > bar.t) k--;
+        if (k >= 0 && a[k].t === bar.t) a[k] = bar;
+        else if (k > n - 3000) { a.splice(k + 1, 0, bar); if (!this.replayOn && this.ro < -0.5) this.ro -= 1; }
+        isNew = false;
+        if (bar.t < a[a.length - 1].t) { if (!this.replayOn) { this.dataVer++; this.render(); } return; }
+      }
     }
     if (isNew || !n) { a.push(bar); if (!this.replayOn && this.ro < -0.5) this.ro -= 1; }
     else a[n - 1] = bar;

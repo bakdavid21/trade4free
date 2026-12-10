@@ -345,7 +345,9 @@ export class NinjaFeed implements Feed, Broker {
         const isNew = m.i >= s.n;
         if (isNew) s.n = m.i + 1;
         const bar = this.conv(m.b, s.tf);
-        if (!s.cur || bar.t >= s.cur.t || isNew) s.cur = { ...bar };
+        // A late candle for an earlier minute must not pull the live candle back in time.
+        const timed = s.tf.unit === 'second' || s.tf.unit === 'minute';
+        if (!s.cur || bar.t >= s.cur.t || (isNew && !timed)) s.cur = { ...bar };
         s.h.onBar(bar, isNew);
         break;
       }
