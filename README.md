@@ -166,6 +166,15 @@ To practise first, add a second simulation account: in the Control Center's **Ac
 - Try it between Sim101 and a second simulation account first, and check your prop firm's rules on copying between accounts.
 - Needs version 1.7 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
 
+### Locking yourself out
+
+Click the padlock in the trading panel to lock an account (or all accounts) for a while: 15 minutes up to 7 days, or until the trading day ends. Until the time is up, trade4free refuses new orders on it, on the computer and on the phone.
+
+- A lockout cannot be lifted or shortened, only made longer. NinjaTrader keeps it, so a reload or a restart does not remove it.
+- You can still close positions, cancel orders and move stops and targets. Tick **Close positions and cancel orders now** to start flat.
+- It only blocks orders sent from trade4free. Orders placed inside NinjaTrader itself are not blocked.
+- Needs version 1.8 of the NinjaTrader add-on: run `Install.cmd` again and press F5 in the NinjaScript Editor.
+
 ### Your data and backups
 
 Your layouts, drawings, templates, alerts and journal are stored in your browser on this computer.

@@ -16,6 +16,12 @@ const TYPE: Record<string, string> = { market: 'MKT', limit: 'LMT', stop: 'STP',
 const priceOf = (o: TOrder) => (o.type === 'limit' ? o.limit : o.stop);
 
 /** Order ticket, positions and working orders; also feeds the chart's trade lines. */
+/** A lockout's end as a clock time, with the day when it is not today. */
+export function lockTime(until: number): string {
+  const d = new Date(until), hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  return d.toDateString() === new Date().toDateString() ? hm : d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hm;
+}
+
 export class TradeUI {
   el = h('div', { class: 'trade hidden' });
   paper = new PaperBroker();
@@ -54,7 +60,9 @@ export class TradeUI {
     if (!c || !c.on || !a || this.broker.id !== 'ninja') return '';
     return a.name === c.leader ? 'leader' : c.followers.some((f) => f.name === a.name) ? 'follower' : '';
   }
-  private get sig() { const b = this.broker; return b.id + '#' + b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole; }
+  /** When the chosen live account's manual lockout ends, or 0. */
+  private get lockedUntil(): number { const a = this.account; return a && this.broker.id === 'ninja' ? this.app.feeds.ninja.lockedUntil(a.name) : 0; }
+  private get sig() { const b = this.broker; return b.id + '#' + b.accounts.map((a) => a.name).join('|') + '#' + b.ready + '#' + this.symbol + '#' + this.app.feeds.ninja.orders + '#' + this.copyRole + '#' + this.lockedUntil; }
   /** The candles the order ticket goes by: in a replay only the ones replayed so far. */
   private bars() { const c = this.app.cell?.chart; return c ? (c.replayOn ? c.bars : c.all) : undefined; }
   private last(): number { const b = this.bars(); return b && b.length ? b[b.length - 1].c : NaN; }
@@ -100,7 +108,9 @@ export class TradeUI {
     const priceInp = h('input', { class: 'inp mini tr-price' + (cfg.type === 'market' ? ' hidden' : ''), type: 'number', step: tick, value: isFinite(this.price) ? +this.price.toFixed(8) : '', title: 'Order price (or drag the preview line on the chart)', oninput: (e: any) => { this.price = +e.target.value; this.sent = false; this.app.renderAll(); } });
     const paper = b.id !== 'ninja', isBt = b.id === 'backtest';
     const viewOnly = !paper && !this.app.feeds.ninja.orders;
+    const locked = this.lockedUntil;
     this.el.classList.toggle('view-only', viewOnly);
+    this.el.classList.toggle('locked', !!locked);
     this.el.style.height = (cfg.h || 178) + 'px';
     const grip = h('div', { class: 'grip-y', title: 'Drag to resize', onpointerdown: (e: PointerEvent) => {
       e.preventDefault(); const h0 = this.el.getBoundingClientRect().height, y0 = e.clientY;
@@ -126,9 +136,11 @@ export class TradeUI {
         priceInp,
         h('label', { title: 'Stop loss distance in ticks (0 = none)' }, 'SL', num(cfg.sl, 'Stop loss in ticks, 0 = none', 0, (n) => (cfg.sl = n))),
         h('label', { title: 'Take profit distance in ticks (0 = none)' }, 'TP', num(cfg.tp, 'Take profit in ticks, 0 = none', 0, (n) => (cfg.tp = n))),
-        h('button', { class: 'tr-btn ' + cfg.side, title: 'Sends the order shown by the preview lines on the chart', onclick: () => this.submit(cfg.side) }, cfg.side === 'buy' ? 'Place buy order' : 'Place sell order'),
+        locked ? h('button', { class: 'tr-btn off tr-locked', title: 'You locked this account out. New orders are refused until then; you can still close positions, cancel orders and move stops and targets. A lockout cannot be lifted early.', onclick: () => this.app.lockDialog() }, 'Locked until ' + lockTime(locked))
+          : h('button', { class: 'tr-btn ' + cfg.side, title: 'Sends the order shown by the preview lines on the chart', onclick: () => this.submit(cfg.side) }, cfg.side === 'buy' ? 'Place buy order' : 'Place sell order'),
         h('div', { class: 'grow' }),
         h('label', { class: 'tr-chk', title: 'Ask before sending each order' }, h('input', { type: 'checkbox', checked: cfg.confirm, onchange: (e: any) => { cfg.confirm = e.target.checked; save(); } }), 'Confirm'),
+        !paper && !viewOnly ? h('button', { class: 'ibtn tr-lockbtn', title: 'Lock out: block new orders on this account (or all accounts) for a while', html: icon('lock', 15), onclick: () => this.app.lockDialog() }) : null,
         h('button', { class: 'btn small', title: 'Cancel the working orders for this symbol', onclick: () => { const a = this.account; if (a && this.symbol) this.broker.cancelAll(a.name, this.symbol); } }, 'Cancel orders'),
         h('button', { class: 'btn small tr-flat', title: 'Close the position and cancel the orders for this symbol', onclick: () => { const a = this.account; if (a && this.symbol) this.broker.flatten(a.name, this.symbol); } }, 'Flatten'),
         h('button', { class: 'ibtn', title: 'Hide trading panel', html: icon('x'), onclick: () => this.toggle() })),
@@ -189,6 +201,7 @@ export class TradeUI {
     if (!info || !a) { toast('The chart has not loaded yet.', 'error'); return; }
     if (this.replaying && (!cell.chart.replayOn || !cell.chart.bars.length)) { toast('This chart is still loading the backtest date. Try again in a moment.', 'error'); return; }
     if (cell.chart.replayOn && !this.replaying) { toast('Bar replay only plays candles back. Use Backtest to trade the past on a paper account.', 'error', 7000); return; }
+    if (this.lockedUntil) { toast(`Account ${a.name} is locked out until ${lockTime(this.lockedUntil)}. New orders are refused until then.`, 'error', 7000); return; }
     const last = this.last(), tick = info.tickSize, snap = (v: number) => +(Math.round(v / tick) * tick).toFixed(10);
     const type = over ? over.type : cfg.type, price = type === 'market' ? undefined : snap(over ? over.price : this.price);
     if (type !== 'market' && !(price! > 0)) { toast('Enter an order price.', 'error'); return; }

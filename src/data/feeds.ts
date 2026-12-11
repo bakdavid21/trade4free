@@ -222,6 +222,15 @@ export class NinjaFeed implements Feed, Broker {
   onCopy: () => void = () => {};
   /** set|leader|leaderContracts|1|account:contracts|… | on | off | flat. Settings and switching on only work from the computer's own app. */
   copyCmd(cmd: string) { this.send('copy|' + cmd); }
+  /** Manual lockouts as the bridge reports them: account name to the time it ends (this device's clock). */
+  locks = new Map<string, number>();
+  /** Longest lockout the bridge accepts, in minutes. */
+  lockMax = 10080;
+  private lockTimer = 0;
+  /** When the lockout of this account ends, or 0 when it is not locked. */
+  lockedUntil(account: string): number { const u = this.locks.get(account) || 0; return u > Date.now() ? u : 0; }
+  /** Locks an account ('*' = every account) for some minutes; optionally closes its positions and cancels its orders. It cannot be undone. */
+  lock(account: string, minutes: number, flatten: boolean) { this.send(`lock|${account.replace(/\|/g, '')}|${Math.round(minutes)}|${flatten ? 1 : 0}`); }
   private enabled = false;
   private beating = false;
   private retryAt = 0;
@@ -235,6 +244,7 @@ export class NinjaFeed implements Feed, Broker {
   accounts: TAccount[] = [];
   onChange: () => void = () => {};
   onNotice: (level: string, message: string) => void = () => {};
+  onLocks: () => void = () => {};
   private acks = new Map<number, (err: string | null) => void>();
   private hist = new Map<number, (list: Exec[]) => void>();
   onExec: (e: Exec) => void = () => {};
@@ -328,6 +338,18 @@ export class NinjaFeed implements Feed, Broker {
       case 'trade': { const was = this.online; this.conns = m.conns || []; this.accounts = m.accounts || []; this.onChange(); if (was !== this.online) this.onStatus(); break; }
       case 'orderack': { const r = this.acks.get(m.reqId); if (r) { this.acks.delete(m.reqId); r(m.ok ? null : m.message || 'Order was not accepted'); } break; }
       case 'notice': this.onNotice(m.level, m.message); break;
+      case 'locks': {
+        // The bridge's clock decides; shift its times onto this device's clock (a phone can be a little off).
+        const shift = Date.now() - (m.now || Date.now());
+        this.locks = new Map((m.list || []).map((l: any) => [l.a, l.until + shift]));
+        if (m.max) this.lockMax = m.max;
+        clearTimeout(this.lockTimer);
+        const next = Math.min(...[...this.locks.values()]);
+        // Refresh the panel when the next lockout runs out.
+        if (isFinite(next)) this.lockTimer = window.setTimeout(() => { for (const [a, u] of this.locks) if (u <= Date.now()) this.locks.delete(a); this.onLocks(); this.onChange(); }, Math.min(Math.max(next - Date.now() + 500, 500), 2147000000));
+        this.onLocks(); this.onChange();
+        break;
+      }
       case 'exec': if (m.e) this.onExec(m.e); break;
       case 'execs': { const r = this.hist.get(m.reqId); if (r) { this.hist.delete(m.reqId); r(m.list || []); } break; }
       case 'hist': {

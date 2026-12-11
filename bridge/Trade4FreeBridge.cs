@@ -28,7 +28,7 @@ namespace NinjaTrader.NinjaScript.AddOns
     public class Trade4FreeBridge : AddOnBase
     {
         public const int Port = 47800;
-        public const string Version = "1.7";
+        public const string Version = "1.8";
         /// <summary>Orders are only accepted from the trade4free page served on this local port.</summary>
         public const int AppPort = 5173;
         private static readonly object startLock = new object();
@@ -125,6 +125,11 @@ namespace NinjaTrader.NinjaScript.AddOns
                         else if (name == "copystops") copyStops = val != "0";
                         else if (name == "copybase") int.TryParse(val, out copyBase);
                         else if (name == "copyfollow") copyFollow.Add(val);
+                        else if (name == "lock")
+                        {
+                            int bar = val.LastIndexOf('|'); long until;
+                            if (bar > 0 && long.TryParse(val.Substring(bar + 1), out until)) lock (locks) locks[val.Substring(0, bar)] = until;
+                        }
                     }
             }
             catch { }
@@ -134,7 +139,85 @@ namespace NinjaTrader.NinjaScript.AddOns
 
         private void SaveCfg()
         {
-            try { File.WriteAllLines(CfgPath, new[] { "remote=" + (RemoteOn ? "1" : "0"), "trade=" + (RemoteTrade ? "1" : "0"), "scope=" + (TsOnly ? "ts" : "all"), "key=" + Key }.Concat(Copy.CfgLines()).ToArray()); } catch { }
+            try { File.WriteAllLines(CfgPath, new[] { "remote=" + (RemoteOn ? "1" : "0"), "trade=" + (RemoteTrade ? "1" : "0"), "scope=" + (TsOnly ? "ts" : "all"), "key=" + Key }.Concat(Copy.CfgLines()).Concat(LockLines()).ToArray()); } catch { }
+        }
+
+        // ---- manual lockout: an account that takes no new orders from trade4free until a set time. It cannot be lifted early.
+        private readonly Dictionary<string, long> locks = new Dictionary<string, long>();
+        private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        public const int MaxLockMinutes = 7 * 24 * 60;
+        public static long NowMs() { return (long)(DateTime.UtcNow - UnixEpoch).TotalMilliseconds; }
+
+        private string[] LockLines()
+        {
+            long now = NowMs();
+            List<string> l = new List<string>();
+            lock (locks) foreach (KeyValuePair<string, long> k in locks) if (k.Value > now) l.Add("lock=" + k.Key + "|" + k.Value);
+            return l.ToArray();
+        }
+
+        /// <summary>When the lockout of this account ends (Unix milliseconds), or 0 when it is not locked.</summary>
+        public long LockedUntil(string account)
+        {
+            long until;
+            lock (locks) if (!locks.TryGetValue(account ?? "", out until)) return 0;
+            return until > NowMs() ? until : 0;
+        }
+
+        public static string LockText(string account, long until)
+        {
+            DateTime t = UnixEpoch.AddMilliseconds(until).ToLocalTime();
+            return "Account " + account + " is locked out until " + t.ToString(t.Date == DateTime.Now.Date ? "HH:mm" : "ddd d MMM HH:mm", CultureInfo.InvariantCulture)
+                + ". New orders are refused; you can still close positions, cancel orders and move stops and targets.";
+        }
+
+        /// <summary>Locks the account ("*" = every account) for the given minutes. A lockout can be made longer, never shorter.
+        /// While copy trading runs, locking one account of the group locks the whole group. Returns the accounts that are now locked by this call.</summary>
+        public List<string> Lock(string account, int minutes)
+        {
+            List<string> names = new List<string>();
+            if (minutes < 1) return names;
+            long until = NowMs() + (long)Math.Min(minutes, MaxLockMinutes) * 60000;
+            try
+            {
+                if (account == "*") { foreach (Account a in T4FTrade.Listed()) names.Add(a.Name); }
+                else { Account a = T4FTrade.Find(account); if (a != null) names.Add(a.Name); }
+            }
+            catch { }
+            if (names.Count == 0) return names;
+            if (Copy.On)
+            {
+                List<string> group = Copy.Members();
+                if (names.Any(n => group.Contains(n))) foreach (string g in group) if (!names.Contains(g)) names.Add(g);
+            }
+            lock (cfgLock)
+            {
+                lock (locks) foreach (string n in names) { long old; if (!locks.TryGetValue(n, out old) || old < until) locks[n] = until; }
+                SaveCfg();
+            }
+            Log("Trade4FreeBridge: locked out " + string.Join(", ", names.ToArray()) + " for " + Math.Min(minutes, MaxLockMinutes) + " minutes");
+            BroadcastLocks();
+            return names;
+        }
+
+        public string LocksJson()
+        {
+            long now = NowMs();
+            StringBuilder sb = new StringBuilder(128);
+            sb.Append("{\"type\":\"locks\",\"now\":").Append(now).Append(",\"max\":").Append(MaxLockMinutes).Append(",\"list\":[");
+            int n = 0;
+            lock (locks) foreach (KeyValuePair<string, long> k in locks)
+                if (k.Value > now) { if (n++ > 0) sb.Append(','); sb.Append("{\"a\":").Append(T4FClient.Str(k.Key)).Append(",\"until\":").Append(k.Value).Append('}'); }
+            return sb.Append("]}").ToString();
+        }
+
+        public void BroadcastLocks()
+        {
+            string json;
+            try { json = LocksJson(); } catch { return; }
+            T4FClient[] copy;
+            lock (clients) copy = clients.ToArray();
+            foreach (T4FClient c in copy) { try { c.SendView(json); } catch { } }
         }
 
         private static string NewKey()
@@ -248,7 +331,12 @@ namespace NinjaTrader.NinjaScript.AddOns
                 if (!int.TryParse(p[3], out lead)) lead = 1;
                 if (Copy.Set(p[2], lead, p[4] == "1", fs) == null) lock (cfgLock) SaveCfg();
             }
-            else if (a == "on" && localApp) { try { T4FTrade.Hook(); } catch { } Copy.Start(); }
+            else if (a == "on" && localApp)
+            {
+                string locked = Copy.Members().FirstOrDefault(m => LockedUntil(m) > 0);
+                if (locked != null) Copy.Refuse("Copy trading cannot start: " + LockText(locked, LockedUntil(locked)));
+                else { try { T4FTrade.Hook(); } catch { } Copy.Start(); }
+            }
             else if (a == "off" && mayTrade) Copy.Stop("");
             else if (a == "flat" && mayTrade) Copy.FlattenAll();
             SendCopy(true);
@@ -869,7 +957,26 @@ namespace NinjaTrader.NinjaScript.AddOns
                 case "quote": if (p.Length >= 2) Quote(p[1]); break;
                 case "unquote": if (p.Length >= 2) Unquote(p[1]); break;
                 case "ping": Send("{\"type\":\"pong\"}"); break;
-                case "trade": tradeOn = p.Length >= 2 && p[1] == "on"; lastTrade = null; break;
+                case "trade": tradeOn = p.Length >= 2 && p[1] == "on"; lastTrade = null; if (tradeOn && viewAllowed) Send(server.LocksJson()); break;
+                case "lock":
+                    {
+                        // lock|account|minutes|flatten(1/0)   (account * = every account). There is no unlock.
+                        if (!tradeAllowed) { Notice("error", "A lockout can only be started from a device that may trade."); break; }
+                        if (p.Length < 4) break;
+                        List<string> names = server.Lock(p[1], (int)D(p[2]));
+                        if (names.Count == 0) { Notice("error", "No account to lock out: " + p[1]); break; }
+                        Notice("info", "Locked out: " + string.Join(", ", names.ToArray()) + ".");
+                        if (p[3] == "1")
+                            OnNt(delegate
+                            {
+                                foreach (string n in names)
+                                {
+                                    try { Account a = T4FTrade.Find(n); if (a != null) FlattenAccount(a); }
+                                    catch (Exception ex) { Notice("error", "Could not flatten " + n + ": " + ex.Message); }
+                                }
+                            });
+                        break;
+                    }
                 case "execs":
                     // execs|reqId|days : fills of the last N days, for the trade journal
                     if (p.Length >= 3 && viewAllowed) Execs(int.Parse(p[1], Inv), (int)D(p[2]));
@@ -1125,6 +1232,8 @@ namespace NinjaTrader.NinjaScript.AddOns
                                 Order o = T4FTrade.Get(int.Parse(p[1], Inv));
                                 if (o == null || Order.IsTerminalState(o.OrderState)) { Notice("error", "That order is no longer working."); return; }
                                 int qty = (int)D(p[2]); double limit = D(p[3]), stop = D(p[4]);
+                                long lockedUntil = server.LockedUntil(o.Account.Name);
+                                if (lockedUntil > 0 && qty > o.Quantity) { Notice("error", T4FServer.LockText(o.Account.Name, lockedUntil)); return; }
                                 MasterInstrument mi = o.Instrument.MasterInstrument;
                                 o.QuantityChanged = qty > 0 ? qty : o.Quantity;
                                 o.LimitPriceChanged = limit > 0 ? mi.RoundToTickSize(limit) : o.LimitPrice;
@@ -1170,6 +1279,28 @@ namespace NinjaTrader.NinjaScript.AddOns
             });
         }
 
+        private static void FlattenAccount(Account a)
+        {
+            List<Order> working = new List<Order>();
+            lock (a.Orders) foreach (Order o in a.Orders) if (!Order.IsTerminalState(o.OrderState)) working.Add(o);
+            foreach (Order o in working) T4FTrade.DropBracket(o);
+            List<Instrument> list = new List<Instrument>();
+            lock (a.Positions) foreach (Position pos in a.Positions) if (pos.MarketPosition != MarketPosition.Flat && !list.Contains(pos.Instrument)) list.Add(pos.Instrument);
+            foreach (Order o in working) if (!list.Contains(o.Instrument)) list.Add(o.Instrument);
+            if (list.Count > 0) a.Flatten(list);
+        }
+
+        /// <summary>A plain market order that only makes the open position smaller: allowed during a lockout.</summary>
+        private static bool Reduces(Account a, Instrument ins, bool buy, OrderType type, int qty, double sl, double tp)
+        {
+            if (type != OrderType.Market || sl > 0 || tp > 0) return false;
+            lock (a.Positions)
+                foreach (Position pos in a.Positions)
+                    if (pos.Instrument == ins && pos.MarketPosition != MarketPosition.Flat)
+                        return (pos.MarketPosition == MarketPosition.Long) != buy && qty <= pos.Quantity;
+            return false;
+        }
+
         /// <summary>Returns null on success, otherwise the reason the order was not sent.</summary>
         private string PlaceOrder(string[] p)
         {
@@ -1198,6 +1329,8 @@ namespace NinjaTrader.NinjaScript.AddOns
             if ((type == OrderType.StopMarket || type == OrderType.StopLimit) && stop <= 0) return "A stop price is required.";
             if (type == OrderType.Market || type == OrderType.StopMarket) limit = 0;
             if (type == OrderType.Market || type == OrderType.Limit) stop = 0;
+            long lockedUntil = server.LockedUntil(a.Name);
+            if (lockedUntil > 0 && !Reduces(a, ins, buy, type, qty, sl, tp)) return T4FServer.LockText(a.Name, lockedUntil);
             double entry = type == OrderType.Limit ? limit : stop;
             if (entry > 0)
             {
@@ -1305,6 +1438,18 @@ namespace NinjaTrader.NinjaScript.AddOns
 
         public T4FCopier(ICopyBroker broker) { b = broker; }
         public bool On { get { return on; } }
+        /// <summary>The leader and the followers.</summary>
+        public List<string> Members()
+        {
+            lock (gate)
+            {
+                List<string> l = new List<string>();
+                if (leader.Length > 0) l.Add(leader);
+                foreach (KeyValuePair<string, double> f in followers) l.Add(f.Key);
+                return l;
+            }
+        }
+        public void Refuse(string text) { lock (gate) Say("error", text); }
 
         public static int Target(int leaderQty, double ratio)
         {

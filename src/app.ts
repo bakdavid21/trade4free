@@ -10,7 +10,7 @@ import { Drawing, TOOL_GROUPS, toolDef, positionQty } from './chart/drawings';
 import { TIMEZONES, beat, clamp, clone, debounce, download, fmtClock, fmtDateTime, fmtNum, decimalsFor, resolveZone, store, uid } from './util';
 import { h, ic, menu, popup, dialog, form, toast, promptText, confirmBox, colorButton, closePopups, FormField, MenuItem, DialogButton } from './ui/dom';
 import { icon } from './ui/icons';
-import { TradeUI, TradeCfg, defaultTrade } from './trade';
+import { TradeUI, TradeCfg, defaultTrade, lockTime } from './trade';
 import { Journal } from './journal';
 import { SetupScanner } from './scanner';
 import { tgBotName, tgCfg, tgFindChat, tgReady, tgSave, tgSend } from './telegram';
@@ -59,6 +59,8 @@ const BRIDGE_NEEDED = 1.3;
 const BRIDGE_PHONE = 1.5;
 /** Bridge version that can copy trades between accounts. */
 const BRIDGE_COPY = 1.7;
+/** Bridge version that can lock an account out. */
+const BRIDGE_LOCK = 1.8;
 const PHONE_WAIT = PHONE_KEY ? 'Connecting to your computer… NinjaTrader and trade4free have to be running there, with phone access switched on.' : 'This phone is not paired. In trade4free on your computer press the Phone button and scan the code.';
 const ALL_TFS: [string, string[]][] = [
   ['Ticks', ['100T', '500T', '1000T', '2000T']], ['Seconds', ['1S', '5S', '15S', '30S']], ['Minutes', ['1', '2', '3', '5', '10', '15', '30', '45']],
@@ -250,6 +252,7 @@ export class App {
     nj.onRemote = () => { this.refreshTop(); this.phoneDraw?.(); this.shareLayout(); };
     nj.onLayout = (json) => this.importLayout(json);
     nj.onCopy = () => this.onCopy();
+    nj.onLocks = () => this.lockDraw?.();
     dataLevels.feed = () => this.feeds.active;
     dataLevels.onChange = () => { for (const c of this.cells) c.chart.auxChanged(); };
     this.trade = new TradeUI(this);
@@ -571,6 +574,56 @@ export class App {
     };
     this.copyDraw = draw; draw();
     dialog('Copy trading', body, [{ label: 'Close', primary: true }], { width: 520, onClose: () => { this.copyDraw = null; } });
+  }
+
+  // ------------------------------------------------------------------ manual lockout
+  private lockDraw: (() => void) | null = null;
+  /** Lock yourself out of an account for a while. NinjaTrader's add-on keeps the lock, so a reload, another browser or the phone cannot get round it. */
+  lockDialog() {
+    const n = this.feeds.ninja, body = h('div', { class: 'dlg-text ph lck' });
+    let acct = this.trade.account?.name || '', dur = '60', hours = 3, flat = false;
+    const minsToClose = () => { const ny = new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })); return ((17 * 60 - (ny.getHours() * 60 + ny.getMinutes()) + 1440) % 1440) || 1440; };
+    const minutes = () => (dur === 'day' ? minsToClose() : dur === 'custom' ? Math.round(hours * 60) : +dur);
+    const draw = () => {
+      if (!n.connected) { body.replaceChildren(h('p', null, PHONE ? PHONE_WAIT : 'NinjaTrader is not connected. Start it (with the trade4free add-on) and this window fills in by itself.')); return; }
+      if (parseFloat(n.version || '0') < BRIDGE_LOCK) {
+        body.replaceChildren(h('p', null, `Locking an account out needs version ${BRIDGE_LOCK} of the NinjaTrader add-on${n.version ? ` (you have ${n.version})` : ''}.`),
+          h('ol', null, h('li', null, 'Double-click ', h('b', null, 'Install.cmd'), ' in the trade4free folder.'), h('li', null, 'In NinjaTrader open ', h('b', null, 'New → NinjaScript Editor'), ', click inside it and press ', h('b', null, 'F5'), ' (or right-click and choose Compile).'), h('li', null, 'Come back here; this window updates by itself.')));
+        return;
+      }
+      const names = n.accounts.map((a) => a.name);
+      if (!names.length) { body.replaceChildren(h('p', null, 'NinjaTrader reported no accounts. Connect your accounts in NinjaTrader (Connections menu).')); return; }
+      if (acct !== '*' && !names.includes(acct)) acct = names[0];
+      const active = names.filter((a) => n.lockedUntil(a));
+      const kids: (HTMLElement | null)[] = [];
+      kids.push(h('div', { class: 'ct-state' + (active.length ? ' bad' : '') }, h('b', null, active.length ? 'Locked out now' : 'No account is locked out'),
+        active.length ? h('span', null, active.map((a) => `${a} until ${lockTime(n.lockedUntil(a))}`).join(' · ')) : h('span', null, 'A locked account takes no new orders from trade4free until its time is up.')));
+      if (!n.orders) { kids.push(h('div', { class: 'tg-hint' }, 'A lockout can only be started from a device that may trade.')); body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[])); return; }
+      kids.push(h('label', { class: 'ct-row' }, h('b', null, 'Account'), h('select', { class: 'inp', onchange: (e: any) => { acct = e.target.value; draw(); } },
+        names.map((a) => h('option', { value: a, selected: a === acct }, a)), names.length > 1 ? h('option', { value: '*', selected: acct === '*' }, 'All accounts') : null)));
+      const opts: [string, string][] = [['15', '15 minutes'], ['30', '30 minutes'], ['60', '1 hour'], ['120', '2 hours'], ['240', '4 hours'], ['day', 'Until the trading day ends (17:00 New York)'], ['1440', '24 hours'], ['custom', 'Other…']];
+      kids.push(h('label', { class: 'ct-row' }, h('b', null, 'For'), h('select', { class: 'inp', onchange: (e: any) => { dur = e.target.value; draw(); } }, opts.map(([v, t]) => h('option', { value: v, selected: v === dur }, t))),
+        dur === 'custom' ? h('input', { class: 'inp mini', type: 'number', min: 0.25, max: n.lockMax / 60, step: 0.25, value: hours, title: 'Hours', oninput: (e: any) => { const v = +e.target.value; if (v > 0) { hours = v; note(); } } }) : null,
+        dur === 'custom' ? h('span', null, 'hours') : null));
+      const until = h('div', { class: 'lck-until' });
+      const note = () => { const m = Math.min(Math.max(minutes(), 1), n.lockMax); until.replaceChildren('New orders are refused until ', h('b', null, lockTime(Date.now() + m * 60000)), '.'); };
+      note(); kids.push(until);
+      kids.push(h('label', { class: 'ph-sw' }, h('input', { type: 'checkbox', checked: flat, onchange: (e: any) => { flat = e.target.checked; } }),
+        h('span', null, h('b', null, 'Close positions and cancel orders now'), h('small', null, 'At market, on the locked account. Leave it off to let open trades run; you can still close them, cancel orders and move stops and targets while locked.'))));
+      const go = () => {
+        const m = Math.round(minutes());
+        if (!(m >= 1)) { toast('Choose how long the lockout lasts.', 'error'); return; }
+        if (m > n.lockMax) { toast(`A lockout can last ${Math.round(n.lockMax / 1440)} days at most.`, 'error'); return; }
+        const who = acct === '*' ? 'ALL accounts (' + names.join(', ') + ')' : acct;
+        confirmBox('Lock out', `${who}: no new orders until ${lockTime(Date.now() + m * 60000)}.` + (flat ? ' Open positions are closed at market and working orders are cancelled now.' : ' Open positions and working orders stay as they are.') + ' This cannot be undone or shortened, not even by restarting.', 'Lock out').then((ok) => { if (ok) n.lock(acct, m, flat); });
+      };
+      kids.push(h('div', { class: 'ct-btns' }, h('button', { class: 'btn ct-flat', onclick: go }, 'Lock out')));
+      kids.push(h('div', { class: 'tg-hint' }, h('div', null, 'A lockout cannot be lifted early; it can only be made longer. NinjaTrader keeps it, so reloading, another browser, the phone or restarting NinjaTrader does not remove it.'),
+        h('div', null, 'It blocks orders sent from trade4free. Orders placed inside NinjaTrader itself are not blocked. While copy trading runs, locking one account of the group locks the whole group.')));
+      body.replaceChildren(...(kids.filter(Boolean) as HTMLElement[]));
+    };
+    this.lockDraw = draw; draw();
+    dialog('Lock out', body, [{ label: 'Close', primary: true }], { width: 500, onClose: () => { this.lockDraw = null; } });
   }
 
   // ------------------------------------------------------------------ phone access
